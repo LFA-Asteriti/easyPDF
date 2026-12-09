@@ -499,7 +499,7 @@ impl Document {
         let cos = &self.editor.as_ref()?.cos;
         let f = self.form.iter().find(|f| f.name == name)?;
         let w = f.widgets.get(widget)?;
-        Some(form_appearance::text_box(cos, f, w))
+        Some(form_appearance::editing_text_box(cos, f, w))
     }
 
     /// Filling in form fields is allowed (Table 22, bits 6 and 9).

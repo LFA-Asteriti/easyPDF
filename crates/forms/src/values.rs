@@ -418,8 +418,35 @@ pub(crate) fn merged_appearance(doc: &Document, widget: ObjRef, fresh: &Dict) ->
     apd
 }
 
+/// Fix the size before replacing the appearances that carry the original glyph metrics.
+fn fix_text_sizes(doc: &mut Document, f: &Field) -> Result<(), FormError> {
+    let mut first_size = None;
+    let mut field_written = false;
+    for w in &f.widgets {
+        let widget = doc.get(w.obj);
+        let Some(wd) = widget.as_dict() else { continue };
+        let da = appearance::widget_da(doc, f, wd);
+        let size = appearance::parse_da(&da).size;
+        let points = appearance::editing_font_size(doc, w, wd, size);
+        first_size.get_or_insert(points);
+        if size == 0.0 {
+            let fixed = author::patch_da(&da, Some(points), &author::LookPatch::default());
+            doc.update_dict(w.obj, |d| d.set(b"DA".to_vec(), PdfString::text(&fixed)))?;
+            field_written |= w.obj == f.obj;
+        }
+    }
+    if !field_written && appearance::parse_da(&f.da).size == 0.0 {
+        let fixed = author::patch_da(&f.da, Some(first_size.unwrap_or(12.0)), &author::LookPatch::default());
+        doc.update_dict(f.obj, |d| d.set(b"DA".to_vec(), PdfString::text(&fixed)))?;
+    }
+    Ok(())
+}
+
 /// Regenerate the normal appearance of every widget of a text or choice field.
 fn redraw(doc: &mut Document, f: &Field, values: &[String], scripts: &mut dyn Scripts) -> Result<(), FormError> {
+    if f.kind == FieldKind::Text {
+        fix_text_sizes(doc, f)?;
+    }
     let shown = match values {
         [one] if matches!(f.kind, FieldKind::Text | FieldKind::Combo) => scripting::formatted(doc, f, one, scripts),
         _ => None,

@@ -626,6 +626,44 @@ fn whitespace_only_text_is_kept_in_a_field_without_a_format() {
 }
 
 #[test]
+fn editing_an_automatic_field_keeps_its_drawn_size_in_points() {
+    let stream =
+        |bbox: &str, text: &str| format!("<< /Type /XObject /Subtype /Form /BBox [{bbox}] /Length {} >>\nstream\n{text}\nendstream", text.len());
+    let mut doc = document(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [7 0 R 8 0 R 9 0 R] >>".into(),
+        "<< /Fields [6 0 R 9 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 5 0 R >> >> >>".into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
+        "<< /FT /Tx /T (name) /V (Old) /Kids [7 0 R 8 0 R] >>".into(),
+        "<< /Type /Annot /Subtype /Widget /Parent 6 0 R /Rect [50 500 450 600] /P 3 0 R /AP << /N 10 0 R >> >>".into(),
+        "<< /Type /Annot /Subtype /Widget /Parent 6 0 R /Rect [50 350 450 450] /P 3 0 R /AP << /N 11 0 R >> >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (blank) /Rect [50 200 450 300] /P 3 0 R >>".into(),
+        stream("0 0 400 100", "BT /Helv 11 Tf (Old) Tj ET"),
+        stream("0 0 400 50", "q 1 0 0 0.5 0 0 cm BT /Helv 13 Tf 1 0 0 1 3 5 Tm (Old) Tj ET Q"),
+    ]);
+    let all = fields(&doc);
+    let name = field(&all, "name");
+    assert_eq!(appearance::editing_text_box(&doc, name, &name.widgets[0]).font_size(), Some(11.0));
+    assert_eq!(appearance::editing_text_box(&doc, name, &name.widgets[1]).font_size(), Some(13.0));
+
+    set_value(&mut doc, "name", &FieldValue::Text("New".into())).unwrap();
+    set_value(&mut doc, "blank", &FieldValue::Text("A".into())).unwrap();
+    let mut doc = reopen(&doc);
+    set_value(&mut doc, "name", &FieldValue::Text("Another value".into())).unwrap();
+    let all = fields(&doc);
+    let name = field(&all, "name");
+    assert_eq!(appearance::parse_da(&name.da).size, 11.0);
+    for (widget, points) in name.widgets.iter().zip([11, 13]) {
+        let drawn = ap(&doc, widget);
+        assert!(drawn.contains(&format!("/Helv {points} Tf")) && drawn.contains("(Another value) Tj"), "{drawn}");
+    }
+    let blank = field(&all, "blank");
+    assert_eq!(appearance::parse_da(&blank.da).size, 12.0);
+    assert!(ap(&doc, &blank.widgets[0]).contains("/Helv 12 Tf"));
+}
+
+#[test]
 fn text_fields_get_new_appearances() {
     let mut doc = fixture();
     set_value(&mut doc, "name", &FieldValue::Text("Grace (Hopper)".into())).unwrap();
@@ -1868,8 +1906,7 @@ fn two_fields_with_one_name_keep_their_places_in_the_order() {
 
 #[test]
 fn new_text_fields_fit_their_box() {
-    // #1888: a fixed 12 pt was clipped in a short box. New text and date fields take Acrobat's
-    // Auto size: the size the box's height gives, smaller where the text is too wide.
+    // New text and date fields choose a fixed size once, with a smaller value in a short box.
     let mut doc = one_page();
     let tf_size = |ap: &str| {
         ap.split("/Helv ")
@@ -1882,15 +1919,15 @@ fn new_text_fields_fit_their_box() {
         add_field(&mut doc, 0, [20.0, 20.0, 200.0, 28.0], &kind, Some(name)).unwrap();
         set_value(&mut doc, name, &FieldValue::Text(value.into())).unwrap();
         let f = field(&fields(&doc), name).clone();
-        assert_eq!(f.da, "/Helv 0 Tf 0 g", "{name}");
+        assert_eq!(appearance::parse_da(&f.da).size, 4.0, "{name}");
         let size = tf_size(&ap(&doc, &f.widgets[0]));
         assert!(size > 0.0 && size <= 8.0, "{name}: {size} pt in an 8 pt box");
     }
     add_field(&mut doc, 0, [20.0, 50.0, 200.0, 72.0], &NewField::Text { multiline: false }, Some("tall")).unwrap();
     set_value(&mut doc, "tall", &FieldValue::Text("Hello world".into())).unwrap();
-    // 22 pt tall, less a 1 pt border and 2 pt padding each side: 16 / 1.15.
+    // The box is tall enough for the standard fixed size.
     let tall = tf_size(&ap(&doc, &field(&fields(&doc), "tall").widgets[0]));
-    assert!((tall - 16.0 / 1.15).abs() < 0.01, "a box with room fills its height, not 12 pt: {tall}");
+    assert_eq!(tall, 12.0);
     // An explicit size still wins.
     set_props(&mut doc, "short", &FieldProps { font_size: Some(12.0), ..FieldProps::default() }).unwrap();
     assert_eq!(tf_size(&ap(&doc, &field(&fields(&doc), "short").widgets[0])), 12.0);
