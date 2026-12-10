@@ -136,8 +136,8 @@ fn a_field_that_doesnt_scroll_stops_taking_text_when_full() {
     assert_eq!(value(&h, "name"), ["W".repeat(80)]);
 }
 
-/// A multi-line field that doesn't scroll, with an automatic size, takes lines until even the
-/// smallest size it shrinks to can't show them all.
+/// A multi-line field with an automatic size takes only the lines that fit its fixed
+/// editing size when it doesn't scroll.
 #[test]
 fn a_multi_line_auto_sized_field_that_doesnt_scroll_stops_when_full() {
     let mut h = harness();
@@ -163,9 +163,10 @@ fn a_multi_line_auto_sized_field_that_doesnt_scroll_stops_when_full() {
         let s = h.state();
         s.session.get(s.views[0].id).unwrap().field_text_box("city", 0).expect("the city field's text box")
     };
+    assert!(tb.font_size().is_some_and(|size| size > 0.0));
     let lines = kept.lines().count();
-    assert!(lines > 1 && lines < 60, "{lines} of 60 lines kept");
-    assert!(tb.fits(&kept) && !tb.fits(&format!("{kept}\nline")), "as many lines as fit at 4 pt: {lines}");
+    assert!((1..60).contains(&lines), "{lines} of 60 lines kept");
+    assert!(tb.fits(&kept) && !tb.fits(&format!("{kept}\nline")), "as many lines as fit at the fixed point size: {lines}");
 }
 
 #[test]

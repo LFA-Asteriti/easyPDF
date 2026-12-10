@@ -57,18 +57,21 @@ pub fn add_field(doc: &mut Document, page: usize, rect: [f64; 4], kind: &NewFiel
         NewField::Radio { group: Some(g), .. } if radio_group.is_some() => g.clone(),
         _ => name.clone(),
     };
+    let text_da = || {
+        let size = appearance::default_text_size(rect[3] - rect[1] - 6.0);
+        PdfString::text(&format!("/Helv {} Tf 0 g", appearance::fmt(size)))
+    };
     match kind {
         NewField::Text { multiline } => {
             w.set(b"FT".to_vec(), Object::name("Tx"));
-            // Auto size (0): a fixed 12 pt is clipped in a box shorter than that (#1888).
-            w.set(b"DA".to_vec(), PdfString::literal(b"/Helv 0 Tf 0 g".to_vec()));
+            w.set(b"DA".to_vec(), text_da());
             if *multiline {
                 w.set(b"Ff".to_vec(), Object::Int(flags::MULTILINE as i64));
             }
         }
         NewField::Date => {
             w.set(b"FT".to_vec(), Object::name("Tx"));
-            w.set(b"DA".to_vec(), PdfString::literal(b"/Helv 0 Tf 0 g".to_vec()));
+            w.set(b"DA".to_vec(), text_da());
             // Acrobat's format and keystroke actions for mm/dd/yyyy (run by its JavaScript engine).
             let js = |s: &str| {
                 let mut a = Dict::new();
