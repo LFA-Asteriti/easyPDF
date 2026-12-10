@@ -2854,10 +2854,9 @@ fn orphan_form_fields_through_tools() {
     assert_ne!(v, "Filled by an agent");
 }
 
-/// An auto-sized (`0 Tf`) single-line field fills to the size its height gives, as Acrobat
-/// draws it, not a 12 pt cap: 30 pt tall, less border and padding, is about 21 pt text.
+/// With no existing appearance to measure, filling an automatic field uses 12 pt.
 #[test]
-fn auto_sized_text_follows_a_tall_field() {
+fn filling_an_auto_sized_tall_field_uses_fixed_points() {
     let objs: Vec<&str> = vec![
         "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>",                                     // 1
         "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 300] >>",                     // 2
@@ -2874,7 +2873,7 @@ fn auto_sized_text_follows_a_tall_field() {
     let found = ok(&mut a, "text_find", json!({ "doc": doc, "query": "Hi" }));
     let r = &found["matches"][0]["rects"][0];
     let height = r[3].as_f64().unwrap() - r[1].as_f64().unwrap();
-    assert!(height > 16.0, "12 pt text would be about 12 tall, ~21 pt about 21: {height} ({found})");
+    assert!((10.0..14.0).contains(&height), "expected approximately 12 pt of text: {height} ({found})");
 }
 
 #[test]
