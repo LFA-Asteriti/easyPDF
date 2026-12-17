@@ -659,13 +659,11 @@ fn paint_unbaked_widget(painter: &egui::Painter, xf: &PageXform, f: &FormField, 
     }
 }
 
-/// How the focused text field lays text out, when it is one that doesn't scroll (`DoNotScroll`):
-/// its editor then takes no more than fits ([`overlay`]).
+/// The focused text field's fixed size and the space available for its draft.
 pub(crate) fn text_box(doc: &easypdf_engine::Document, view: &DocView, form: &[FormField]) -> Option<form_appearance::TextBox> {
     let fx = view.forms.focus.as_ref()?;
     let f = form.iter().find(|f| f.name == fx.name)?;
-    let no_scroll = f.kind == FormFieldKind::Text && f.has(field_flags::DO_NOT_SCROLL);
-    no_scroll.then(|| doc.field_text_box(&fx.name, fx.widget)).flatten()
+    (f.kind == FormFieldKind::Text).then(|| doc.field_text_box(&fx.name, fx.widget)).flatten()
 }
 
 /// After the text editor is drawn: keeps a field that doesn't scroll within what fits, puts the
@@ -823,12 +821,13 @@ pub(crate) fn overlay(
                 .show(ctx, |ui| {
                     ui.set_min_size(rect.size());
                     let Some(fx) = view.forms.focus.as_mut() else { return };
-                    // Sized from the text being typed, so an auto-sized field shrinks to keep it in view.
-                    let font = field_screen_font(ui.painter(), f, w, &fx.text, zoom);
+                    let points = text_box.and_then(form_appearance::TextBox::font_size).unwrap_or(12.0);
+                    let font = (points as f32 * zoom).clamp(3.0, MAX_SCREEN_FONT);
                     // The field is pale yellow in every theme, so the caret must not follow the theme (pale in dark mode) (#655).
                     ui.visuals_mut().text_cursor.stroke.color = crate::edit_text_ui::caret_color_on(FIELD_FILL);
                     // A field that doesn't scroll takes no more than fits (ISO 32000-2 Table 228).
-                    let before = text_box.map(|_| fx.text.clone());
+                    let fit = text_box.filter(|_| f.has(field_flags::DO_NOT_SCROLL));
+                    let before = fit.map(|_| fx.text.clone());
                     let mut te = if multiline { egui::TextEdit::multiline(&mut fx.text) } else { egui::TextEdit::singleline(&mut fx.text) };
                     te = te
                         // Wraps (inside the 3 px side margins) at the width the size was fitted to:
@@ -855,7 +854,7 @@ pub(crate) fn overlay(
                         })
                         // The form field's own logical name; not a visual/preordered label.
                         .accessible_name(f.name.clone());
-                    settle_text_editor(ui, fx, &r, primary_down, laid_out, text_box.zip(before));
+                    settle_text_editor(ui, fx, &r, primary_down, laid_out, fit.zip(before));
                     let lost = crate::edit_text_ui::lost_focus_once(&r, &mut fx.had_focus);
                     let (enter, esc, tab, shift) = ui.input(|i| {
                         (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape), i.key_pressed(egui::Key::Tab), i.modifiers.shift)

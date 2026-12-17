@@ -21,6 +21,7 @@
 //! the appearance `/Matrix` so that box lands on the widget rectangle. Any other value is 0, and
 //! rotation 0 leaves `/Matrix` off.
 
+use easypdf_content::{Matrix, ops};
 use easypdf_cos::{Dict, Document, Object, Stream};
 use easypdf_fonts::pdf::Metrics;
 use easypdf_fonts::{UnicodeCMap, cjk_width, helvetica_width, literal, win_ansi, wrap_with};
@@ -106,13 +107,110 @@ pub struct TextBox {
     comb: bool,
 }
 
+pub(crate) fn widget_da(doc: &Document, f: &Field, wd: &Dict) -> String {
+    wd.get(b"DA").and_then(|o| doc.resolve(o).as_string().map(|s| s.to_text())).unwrap_or_else(|| f.da.clone())
+}
+
+/// The size of the first drawn text in the widget's normal appearance, in page points.
+fn appearance_text_size(doc: &Document, widget: &Dict, rect: [f64; 4]) -> Option<f64> {
+    let ap = doc.resolve(widget.get(b"AP")?);
+    let normal = doc.resolve(ap.as_dict()?.get(b"N")?);
+    let Object::Stream(stream) = &*normal else { return None };
+    let bbox = appearance_array::<4>(doc, &stream.dict, b"BBox")?;
+    let matrix = appearance_array::<6>(doc, &stream.dict, b"Matrix").map_or(Matrix::IDENTITY, Matrix);
+    let [x0, y0, x1, y1] = matrix.bbox(bbox);
+    if x1 <= x0 || y1 <= y0 {
+        return None;
+    }
+    let map = matrix.then(&Matrix([(rect[2] - rect[0]) / (x1 - x0), 0.0, 0.0, (rect[3] - rect[1]) / (y1 - y0), 0.0, 0.0]));
+    let data = stream.decoded_within(64 << 10).ok()?;
+    let mut ctm = map;
+    let mut tm = Matrix::IDENTITY;
+    let mut size = 0.0;
+    let mut saved = Vec::new();
+    let has_text = |o: &Object| o.as_string().is_some_and(|s| !s.bytes.is_empty());
+    for op in ops(&data) {
+        match op.op.as_slice() {
+            b"q" => saved.push((ctm, size)),
+            b"Q" => {
+                if let Some(state) = saved.pop() {
+                    (ctm, size) = state;
+                }
+            }
+            b"cm" => {
+                if let Some(m) = op.nums::<6>() {
+                    ctm = Matrix(m).then(&ctm);
+                }
+            }
+            b"BT" => tm = Matrix::IDENTITY,
+            b"Tm" => {
+                if let Some(m) = op.nums::<6>() {
+                    tm = Matrix(m);
+                }
+            }
+            b"Tf" => size = op.num(1).unwrap_or_default(),
+            b"Tj" | b"TJ" | b"'" | b"\"" => {
+                let shows_text = op.operands.last().is_some_and(|o| has_text(o) || o.as_array().is_some_and(|a| a.iter().any(has_text)));
+                if shows_text {
+                    let m = tm.then(&ctm).0;
+                    let points = size.abs() * m[2].hypot(m[3]);
+                    if points.is_finite() && points > 0.0 {
+                        return Some((points.clamp(0.001, 300.0) * 1000.0).round() / 1000.0);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn appearance_array<const N: usize>(doc: &Document, dict: &Dict, key: &[u8]) -> Option<[f64; N]> {
+    let value = doc.resolve(dict.get(key)?);
+    let items = value.as_array()?;
+    if items.len() != N {
+        return None;
+    }
+    let mut out = [0.0; N];
+    for (out, item) in out.iter_mut().zip(items) {
+        *out = doc.resolve(item).as_f64().filter(|n| n.is_finite())?;
+    }
+    Some(out)
+}
+
+/// A fixed, readable default when the PDF has no visible text size to preserve.
+pub(crate) fn default_text_size(inner_height: f64) -> f64 {
+    let height = if inner_height.is_finite() { inner_height } else { 0.0 };
+    ((height / 1.15).clamp(4.0, 12.0) * 1000.0).floor() / 1000.0
+}
+
+pub(crate) fn editing_font_size(doc: &Document, w: &Widget, wd: &Dict, size: f64) -> f64 {
+    if size > 0.0 {
+        return size;
+    }
+    appearance_text_size(doc, wd, w.rect).unwrap_or_else(|| {
+        let place = placement(mk_rotation(doc, wd), w.rect[2] - w.rect[0], w.rect[3] - w.rect[1]);
+        default_text_size(place.layout_h - 2.0 * (2.0 + border_width(doc, wd)))
+    })
+}
+
+/// The text box used while editing, with the size that will be written at commit.
+pub fn editing_text_box(doc: &Document, f: &Field, w: &Widget) -> TextBox {
+    let mut layout = text_box(doc, f, w);
+    let wd = doc.get(w.obj);
+    if let Some(wd) = wd.as_dict() {
+        layout.size = Some(editing_font_size(doc, w, wd, layout.size.unwrap_or_default()));
+    }
+    layout
+}
+
 /// The [`TextBox`] widget `w` of text field `f` lays its value out in.
 pub fn text_box(doc: &Document, f: &Field, w: &Widget) -> TextBox {
     let wobj = doc.get(w.obj);
     let wd = wobj.as_dict().cloned().unwrap_or_default();
     let (page_w, page_h) = ((w.rect[2] - w.rect[0]).max(1.0), (w.rect[3] - w.rect[1]).max(1.0));
     let place = placement(mk_rotation(doc, &wd), page_w, page_h);
-    let da = parse_da(wd.get(b"DA").and_then(|o| doc.resolve(o).as_string().map(|s| s.to_text())).as_deref().unwrap_or(&f.da));
+    let da = parse_da(&widget_da(doc, f, &wd));
     let pad = 2.0 + border_width(doc, &wd);
     let multiline = f.has(flags::MULTILINE);
     TextBox {
@@ -127,6 +225,11 @@ pub fn text_box(doc: &Document, f: &Field, w: &Widget) -> TextBox {
 }
 
 impl TextBox {
+    /// Fixed point size used by the text field editor.
+    pub fn font_size(&self) -> Option<f64> {
+        self.size
+    }
+
     /// Whether `text` fits: on one line within the width, or, multi-line, wrapped within the
     /// height, as the appearance draws it. An automatic size shrinks before text stops fitting,
     /// so such a field is full only when the text no longer fits at its smallest size (4 pt). A

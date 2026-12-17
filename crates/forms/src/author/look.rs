@@ -42,7 +42,7 @@ impl LookPatch {
 /// fill colour (`g`, `rg` or `k`), appending one when the string has none. Everything else (a
 /// custom font resource, colour space or other graphics state) is kept, and repeated edits don't
 /// grow the string.
-pub(super) fn patch_da(da: &str, size: Option<f64>, patch: &LookPatch) -> String {
+pub(crate) fn patch_da(da: &str, size: Option<f64>, patch: &LookPatch) -> String {
     if patch.font.is_none() && size.is_none() && patch.text.is_none() {
         return da.to_string();
     }
