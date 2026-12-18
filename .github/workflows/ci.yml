@@ -70,7 +70,7 @@ jobs:
   gate:
     if: github.event.action != 'labeled' || github.event.label.name == 'full-ci'
     # Reviewed shared gate pinned for this easyPDF release.
-    uses: storytold/craft-common-actions/.github/workflows/gate.yml@91e2c7617393ce0dfbe67ef5daf7254ade368203
+    uses: storytold/craft-common-actions/.github/workflows/gate.yml@ab33d09eb84e3925c847087eb9a1cfb592f94da3
     with:
       # easyPDF carries its audited multilingual fonts internally. Empty explicitly disables the
       # shared workflow's legacy default checkout.

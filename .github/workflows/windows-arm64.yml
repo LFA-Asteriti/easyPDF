@@ -28,7 +28,7 @@ permissions:
 jobs:
   windows-arm64:
     # Reviewed shared workflow pinned for this easyPDF release.
-    uses: storytold/craft-common-actions/.github/workflows/windows-arm64.yml@91e2c7617393ce0dfbe67ef5daf7254ade368203
+    uses: storytold/craft-common-actions/.github/workflows/windows-arm64.yml@ab33d09eb84e3925c847087eb9a1cfb592f94da3
     with:
       app-name: easypdf
       app-dir: easyPDF
