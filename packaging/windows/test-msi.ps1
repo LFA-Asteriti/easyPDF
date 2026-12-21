@@ -38,6 +38,22 @@ function Assert-NoRow([string] $Sql, [string] $What) {
   } finally { [void] $view.Close() }
 }
 
+# All installs including major upgrades request a normal WM_CLOSE before checking locks.
+# A user who cancels the unsaved-changes dialog must keep the running process.
+$close = Read-Row 'SELECT `Target`, `Attributes`, `Property`, `Timeout` FROM `Wix4CloseApplication` WHERE `CloseApplication` = ''CloseEasyPdf''' 4
+Assert-Equal $close[0] 'easypdf.exe' 'close target'
+Assert-Equal $close[1] '1' 'WM_CLOSE only, no termination or restart'
+Assert-Equal $close[2] 'EasyPdfStillOpen' 'guard property'
+Assert-Equal $close[3] '60000' 'grace interval (ms)'
+$closeId = Read-Row 'SELECT `Action` FROM `CustomAction` WHERE `Target` = ''WixCloseApplications''' 1
+$send = Read-Row ('SELECT `Condition`, `Sequence` FROM `InstallExecuteSequence` WHERE `Action` = ''' + $closeId[0] + '''') 2
+$guard = Read-Row 'SELECT `Condition`, `Sequence` FROM `InstallExecuteSequence` WHERE `Action` = ''BlockOpenEasyPdf''' 2
+$validate = Read-Row 'SELECT `Sequence` FROM `InstallExecuteSequence` WHERE `Action` = ''InstallValidate''' 1
+Assert-Equal $send[0] 'NOT (REMOVE~="ALL")' 'exclude uninstall'
+Assert-Equal $guard[0] 'EasyPdfStillOpen AND NOT (REMOVE~="ALL")' 'guard when still running'
+if ([int]$send[1] -ge [int]$guard[1] -or [int]$guard[1] -ge [int]$validate[0]) { throw 'Close and guard must precede InstallValidate.' }
+Write-Output 'PASS graceful close and unsaved document guard before InstallValidate.'
+
 # The shared compiled contract covers both scopes, duplicate guards and safe maintenance.
 # Keep it in a separate process because Windows Installer permits one session per process.
 & (Get-Process -Id $PID).Path -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'check-install-policy.ps1') -MsiPath $Path
@@ -73,8 +89,9 @@ $status = Read-Row 'SELECT `Text` FROM `Control` WHERE `Dialog_` = ''InstallProg
 Assert-Equal $status[0] 'Please wait while setup completes.' 'Persistent progress message'
 Assert-NoRow 'SELECT `Event` FROM `EventMapping` WHERE `Dialog_` = ''InstallProgress'' AND `Control_` = ''Status''' 'progress text subscription'
 
-# Plain (non-advertised) shortcuts to easypdf.exe, each in its own component; the desktop one is
-# gated by INSTALLDESKTOPSHORTCUT, which is secure so the UI choice reaches the
+# Plain (non-advertised) shortcuts to easypdf.exe, each in its own component and with no Icon
+# table entry, so the shell takes the exe's own icon and a pin keeps it across updates. The
+# desktop one is gated by INSTALLDESKTOPSHORTCUT, which is secure so the UI choice reaches the
 # elevated install.
 foreach ($entry in @(@('StartMenuShortcut', 'ProgramMenuFolder', 'easyPDFStartMenuShortcut', ''),
                      @('DesktopShortcut', 'DesktopFolder', 'easyPDFDesktopShortcut', 'INSTALLDESKTOPSHORTCUT = 1'))) {
@@ -244,10 +261,61 @@ if (($secure[0] -split ';') -notcontains 'INSTALLPDFCONTEXTMENU') { throw "INSTA
 $pdfCheckbox = Read-Row 'SELECT `Type`, `Property`, `Text` FROM `Control` WHERE `Dialog_` = ''InstallWelcome'' AND `Control` = ''PdfContextMenu''' 3
 Assert-Equal $pdfCheckbox[0] 'CheckBox' 'Welcome PDF context-menu control'
 Assert-Equal $pdfCheckbox[1] 'INSTALLPDFCONTEXTMENU' 'Welcome PDF context-menu property'
-if ($pdfCheckbox[2] -notmatch 'Edit with easyPDF') { throw "Welcome PDF context-menu label: '$($pdfCheckbox[2])'" }
+if ($pdfCheckbox[2] -notmatch '&Edit' -or $pdfCheckbox[2] -notmatch 'Combine files') { throw "Welcome PDF context-menu label: '$($pdfCheckbox[2])'" }
 $pdfChecked = Read-Row 'SELECT `Value` FROM `CheckBox` WHERE `Property` = ''INSTALLPDFCONTEXTMENU''' 1
 Assert-Equal $pdfChecked[0] '1' 'Welcome PDF context-menu value'
 Assert-NoRow 'SELECT `Registry` FROM `Registry` WHERE `Key` = ''Software\Classes\.pdf'' AND `Name` IS NULL' '.pdf default app'
+# No custom action runs PowerShell: Defender blocks hidden PowerShell that P/Invokes shell32 as
+# malicious (it did for #1080's SHChangeNotify action), and the user sees a security alert.
+$actionView = $Database.OpenView('SELECT `Action`, `Target` FROM `CustomAction`')
+try {
+  [void] $actionView.Execute()
+  while ($record = $actionView.Fetch()) {
+    if ($record.StringData(2) -like '*powershell*') { throw "custom action runs PowerShell: $($record.StringData(1))" }
+  }
+} finally { [void] $actionView.Close() }
+
+# "Combine files in easyPDF" (#585): in the PDF menu's component, so the one switch covers both
+# verbs. Each selected file starts `easypdf --combine "<file>"` (Document), and the running
+# easyPDF collects them into its Combine files tab.
+$combineKey = 'Software\Classes\SystemFileAssociations\.pdf\shell\easyPDF.Combine'
+$combineMenu = Read-Row ('SELECT `Value`, `Component_`, `Root` FROM `Registry` WHERE `Key` = ''' + $combineKey + ''' AND `Name` IS NULL') 3
+Assert-Equal $combineMenu[0] 'Combine files in easyPDF' 'Combine verb label'
+Assert-Equal $combineMenu[1] 'easyPDFPdfContextMenu' 'Combine verb component'
+Assert-Equal $combineMenu[2] '-1' 'Combine verb context-sensitive root'
+foreach ($value in @(@('Icon', '"[#easyPDFExe]",0'), @('MultiSelectModel', 'Document'))) {
+  $row = Read-Row ('SELECT `Value`, `Component_` FROM `Registry` WHERE `Key` = ''' + $combineKey + ''' AND `Name` = ''' + $value[0] + '''') 2
+  Assert-Equal $row[0] $value[1] "Combine verb $($value[0])"
+  Assert-Equal $row[1] 'easyPDFPdfContextMenu' "Combine verb $($value[0]) component"
+}
+$combineCommand = Read-Row ('SELECT `Value`, `Component_` FROM `Registry` WHERE `Key` = ''' + $combineKey + '\command''') 2
+Assert-Equal $combineCommand[0] '"[#easyPDFExe]" --combine "%1"' 'Combine verb command'
+Assert-Equal $combineCommand[1] 'easyPDFPdfContextMenu' 'Combine verb command component'
+
+# Install folder (#1139): the welcome dialog's "Install to" row (a PathEdit, and Browse… into a
+# native folder browser) changes the folder install-policy.wxi chose for the scope. Its secure
+# property, the recorded folder and the restore on update are check-install-policy.ps1's.
+$installTo = Read-Row 'SELECT `Type`, `Property` FROM `Control` WHERE `Dialog_` = ''InstallWelcome'' AND `Control` = ''InstallTo''' 2
+Assert-Equal $installTo[0] 'PathEdit' 'Welcome install-folder control'
+Assert-Equal $installTo[1] 'INSTALLFOLDER' 'Welcome install-folder property'
+$browse = Read-Row 'SELECT `Event`, `Argument` FROM `ControlEvent` WHERE `Dialog_` = ''InstallWelcome'' AND `Control_` = ''Browse''' 2
+Assert-Equal $browse[0] 'SpawnDialog' 'Welcome Browse event'
+Assert-Equal $browse[1] 'BrowseFolder' 'Welcome Browse dialog'
+# Each scope has its own Install button, and each sets the folder before the dialog closes.
+foreach ($button in @('Install', 'InstallUser')) {
+  $setPath = Read-Row ('SELECT `Ordering` FROM `ControlEvent` WHERE `Dialog_` = ''InstallWelcome'' AND `Control_` = ''' + $button + ''' AND `Event` = ''SetTargetPath'' AND `Argument` = ''INSTALLFOLDER''') 1
+  $endWelcome = Read-Row ('SELECT `Ordering` FROM `ControlEvent` WHERE `Dialog_` = ''InstallWelcome'' AND `Control_` = ''' + $button + ''' AND `Event` = ''EndDialog''') 1
+  if ([int] $setPath[0] -ge [int] $endWelcome[0]) { throw "$button must set the install folder before closing the welcome dialog" }
+}
+foreach ($control in @('DirectoryCombo', 'DirectoryList', 'PathEdit')) {
+  $row = Read-Row ('SELECT `Type`, `Property` FROM `Control` WHERE `Dialog_` = ''BrowseFolder'' AND `Control` = ''' + $control + '''') 2
+  Assert-Equal $row[0] $control "Browse $control control"
+  Assert-Equal $row[1] 'INSTALLFOLDER' "Browse $control property"
+}
+$browseOk = Read-Row 'SELECT `Argument` FROM `ControlEvent` WHERE `Dialog_` = ''BrowseFolder'' AND `Control_` = ''OK'' AND `Event` = ''SetTargetPath''' 1
+Assert-Equal $browseOk[0] 'INSTALLFOLDER' 'Browse OK sets the folder'
+$browseCancel = Read-Row 'SELECT `Event` FROM `ControlEvent` WHERE `Dialog_` = ''BrowseFolder'' AND `Control_` = ''Cancel'' AND `Event` = ''Reset''' 1
+Assert-Equal $browseCancel[0] 'Reset' 'Browse Cancel puts the folder back'
 
 # Negative sequences are Windows Installer's success/user-exit/failure paths. Only full UI
 # shows these dialogs: an unattended /qn or /qb install must never wait for a Finish click.
@@ -282,4 +350,4 @@ $rm = Read-Row 'SELECT `Dialog` FROM `Dialog` WHERE `Dialog` = ''MsiRMFilesInUse
 Assert-Equal $rm[0] 'MsiRMFilesInUse' 'Files-in-use dialog'
 [void] [Runtime.InteropServices.Marshal]::FinalReleaseComObject($Database)
 [void] [Runtime.InteropServices.Marshal]::FinalReleaseComObject($Installer)
-Write-Output 'ok MSI: dual-scope guards, publisher, persistent progress text, Start Menu shortcut, optional desktop shortcut and PDF and image context menus (on for a first install, kept on update only while present; checkboxes for the first two), icon/key path, full-UI success/cancel/error and Finish controls, files-in-use dialog, OCR models'
+Write-Output 'ok MSI: dual-scope guards, publisher, persistent progress text, Start Menu shortcut, optional desktop shortcut and PDF (Edit, Combine files) and image context menus (on for a first install, kept on update only while present; checkboxes for the first two), install folder (welcome row and browse dialog), icon/key path, full-UI success/cancel/error and Finish controls, files-in-use dialog, OCR models'

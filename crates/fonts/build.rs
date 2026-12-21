@@ -1,8 +1,4 @@
-//! Embeds the audited easyPDF font bundle stored in `assets/easypdf-fonts`.
-//! The build is self-contained: it never downloads fonts and has no font-repository input.
-//! Native builds embed every approved manifest face. Web builds keep only the UI faces needed
-//! by the browser build so the WASM remains within common hosting limits.
-
+//! Build the easyPDF font table from the local, licensed font bundle.
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
@@ -11,60 +7,63 @@ mod cjk_scripts;
 
 fn main() {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets/easypdf-fonts");
-    let mut src = String::from("pub static EASYPDF_FONTS: &[EasyPdfFont] = &[\n");
-    match easy_pdf_fonts(&dir) {
+    let mut src = String::from("pub static CRAFT_FONTS: &[EmbeddedFace] = &[\n");
+    let wasm = std::env::var("CARGO_CFG_TARGET_ARCH").is_ok_and(|a| a == "wasm32");
+    match manifest(&dir, &dir.join("fonts/manifest.txt"), wasm, true) {
         Ok(entries) => src.push_str(&entries),
-        Err(e) => println!("cargo::error=invalid internal easyPDF font bundle at {}: {e}", dir.display()),
+        Err(e) => println!("cargo::error=easyPDF font bundle: {e}"),
     }
     src.push_str("];\n");
-    let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap_or_default()).join("easypdf_fonts.rs");
+    let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap_or_default()).join("craft_fonts.rs");
     if let Err(e) = std::fs::write(&out, src) {
         println!("cargo::error=writing {}: {e}", out.display());
     }
 }
 
-fn easy_pdf_fonts(dir: &std::path::Path) -> Result<String, String> {
-    let manifest = dir.join("fonts/manifest.txt");
+/// Parse the bundled manifest and reject missing or oversized required faces.
+fn manifest(dir: &std::path::Path, manifest: &std::path::Path, wasm: bool, strict_cap: bool) -> Result<String, String> {
     println!("cargo::rerun-if-changed={}", manifest.display());
-    let text = std::fs::read_to_string(&manifest).map_err(|e| format!("{}: {e}", manifest.display()))?;
-    let wasm = std::env::var("CARGO_CFG_TARGET_ARCH").is_ok_and(|a| a == "wasm32");
+    let text = std::fs::read_to_string(manifest).map_err(|e| format!("{}: {e}", manifest.display()))?;
+    let entries = craft_fonts_build::parse_manifest(&text).map_err(|e| format!("{}: {e}", manifest.display()))?;
     let mut out = String::new();
-    for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
-        let fields: Vec<&str> = line.split(" | ").map(str::trim).collect();
-        let [family, style, file, scripts, ..] = fields.as_slice() else {
-            return Err(format!("malformed manifest line: {line}"));
-        };
-        if cjk_scripts::is_barred_family(family) {
-            return Err(format!("font family is forbidden by AGENTS.md: {family} {style}"));
-        }
-        let arabic = scripts.split(',').any(|s| s.trim() == "Arab");
-        let telugu = scripts.split(',').any(|s| s.trim() == "Telu");
-        let hebrew = scripts.split(',').any(|s| s.trim() == "Hebr");
-        let ui_script = scripts.split(',').any(|s| matches!(s.trim(), "Thai" | "Deva" | "Hang" | "Laoo"));
-        let web_chinese = *family == "LXGW WenKai Lite";
-        let web_face = (*family == "BIZ UDPGothic" && *style == "Regular") || web_chinese || arabic || telugu || hebrew || ui_script;
-        // Native already embeds Noto Sans CJK SC. LXGW is the browser-only Han fallback because a
-        // WASM app cannot discover or read fonts installed on the user's operating system.
-        if (wasm && !web_face) || (!wasm && web_chinese) {
+    let mut has_hans = false;
+    for entry in &entries {
+        let (family, style, file) = (entry.family.as_str(), entry.style.as_str(), entry.file.as_str());
+        let has = |script: &str| entry.scripts.iter().any(|s| s == script);
+        let web_chinese = family == cjk_scripts::WEB_UI_CJK;
+        let native_chinese = cjk_scripts::NATIVE_UI_CJK_FAMILIES.contains(&family);
+        let web_face = (family == "BIZ UDPGothic" && style == "Regular")
+            || web_chinese
+            || ["Arab", "Telu", "Hebr", "Thai", "Deva", "Hang", "Laoo"].into_iter().any(has);
+        if (wasm && (!web_face || native_chinese)) || (!wasm && web_chinese) {
             continue;
         }
+        let cjk = entry.scripts.iter().any(|s| cjk_scripts::is_cjk_script(s));
+        if cjk && let Ok(metadata) = std::fs::metadata(dir.join(file)) {
+            match cjk_scripts::cjk_size_decision(family, metadata.len(), wasm, strict_cap) {
+                cjk_scripts::CjkSizeDecision::Embed => {}
+                cjk_scripts::CjkSizeDecision::Skip => continue,
+                cjk_scripts::CjkSizeDecision::Reject => {
+                    let cap = cjk_scripts::cjk_cap_bytes(family, wasm);
+                    return Err(format!("{file}: the {family} face is larger than the {cap}-byte easyPDF UI font limit"));
+                }
+            }
+        }
+        has_hans |= cjk_scripts::has_script_tag(&entry.scripts, "Hans");
         let path = dir.join(file).canonicalize().map_err(|e| format!("{file}: {e}"))?;
-        let cjk = scripts.split(',').any(cjk_scripts::is_cjk_script);
-        let bytes = std::fs::metadata(&path).map_err(|e| format!("{file}: {e}"))?.len();
-        if cjk && cjk_scripts::cjk_size_decision(family, bytes, wasm) == cjk_scripts::CjkSizeDecision::Skip {
-            continue;
-        }
         println!("cargo::rerun-if-changed={}", path.display());
-        let scripts: Vec<String> = scripts.split(',').map(|s| format!("{:?}", s.trim())).collect();
+        let scripts: Vec<String> = entry.scripts.iter().map(|s| format!("{s:?}")).collect();
         let _ = writeln!(
             out,
-            "    EasyPdfFont {{ family: {family:?}, style: {style:?}, scripts: &[{}], bytes: include_bytes!({:?}) }},",
+            "    EmbeddedFace {{ family: {family:?}, style: {style:?}, scripts: &[{}], index: {}, bytes: include_bytes!({:?}), role: {:?} }},",
             scripts.join(", "),
+            entry.index,
             path.display().to_string(),
+            entry.role.as_deref(),
         );
     }
-    if out.is_empty() {
-        return Err("manifest did not emit any usable font".into());
+    if strict_cap && !has_hans {
+        return Err(format!("{}: the easyPDF manifest emits no Hans face (a Simplified Chinese face is required)", manifest.display()));
     }
     Ok(out)
 }
@@ -73,14 +72,24 @@ fn easy_pdf_fonts(dir: &std::path::Path) -> Result<String, String> {
 mod manifest_tests {
     use super::*;
 
+    /// Regression test: a required native-font manifest must declare at least one Hans face, while optional
+    /// input accepts another script and a missing asset still fails.
     #[test]
-    fn manifest_requires_an_existing_font() {
-        let root = std::env::temp_dir().join(format!("easypdf-font-manifest-{}", std::process::id()));
-        std::fs::create_dir_all(root.join("fonts")).unwrap();
-        std::fs::write(root.join("fonts/manifest.txt"), "Fixture | Regular | fonts/face.ttf | Latn\n").unwrap();
-        assert!(easy_pdf_fonts(&root).is_err());
-        std::fs::write(root.join("fonts/face.ttf"), b"synthetic manifest fixture").unwrap();
-        assert!(easy_pdf_fonts(&root).unwrap().contains("EasyPdfFont {"));
+    fn required_native_manifest_rejects_non_hans_faces_after_parsing() {
+        let root = std::env::temp_dir().join(format!("easypdf-required-hans-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("face.ttf"), b"synthetic manifest fixture").unwrap();
+        let path = root.join("manifest.txt");
+        let line = |scripts: &str| format!("Fixture | Regular | face.ttf | {scripts} | OFL-1.1 | OFL.txt | 00 | fixture\n");
+        for scripts in ["Hant,Latn", "Hans-HK,Latn", "Latn"] {
+            std::fs::write(&path, line(scripts)).unwrap();
+            assert!(manifest(&root, &path, false, true).unwrap_err().contains("no Hans face"), "{scripts}");
+            assert!(manifest(&root, &path, false, false).unwrap().contains("EmbeddedFace {"), "optional input stays usable");
+        }
+        std::fs::write(&path, line("Latn, Hans")).unwrap();
+        assert!(manifest(&root, &path, false, true).unwrap().contains("EmbeddedFace {"));
+        std::fs::remove_file(root.join("face.ttf")).unwrap();
+        assert!(manifest(&root, &path, false, true).is_err(), "a missing Hans asset cannot satisfy required input");
         std::fs::remove_dir_all(root).unwrap();
     }
 }

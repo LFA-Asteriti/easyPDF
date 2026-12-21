@@ -1,19 +1,25 @@
 # syntax=docker/dockerfile:1.7
 
 FROM rust:bookworm@sha256:e6f2cff35d0f309acf8433b4f05878ed77092602c5065cc81801177da0bb3a9c AS rust-builder
-ARG CRAFT_I18N_REF=575cfdef63227b14daf173b8cc87928bfdfa325e
+ARG CRAFT_I18N_REF=866aff71dd63d8369eb100b9c432b5af1400c22a
 RUN git clone https://github.com/storytold/craft-i18n.git /craft-i18n \
     && git -C /craft-i18n checkout --detach "$CRAFT_I18N_REF"
 ENV CRAFT_I18N_DIR=/craft-i18n
 ENV CRAFT_I18N_REQUIRED=1
 
 FROM rust-builder AS cli-builder
+# Local staging can opt out of LTO. Distribution builds keep the release defaults.
+ARG EASYPDF_BUILD_JOBS=4
+ARG EASYPDF_BUILD_LTO=thin
+ARG EASYPDF_BUILD_OPT=3
+ARG EASYPDF_CODEGEN_UNITS=1
+ENV CARGO_BUILD_JOBS=$EASYPDF_BUILD_JOBS CARGO_PROFILE_RELEASE_LTO=$EASYPDF_BUILD_LTO CARGO_PROFILE_RELEASE_OPT_LEVEL=$EASYPDF_BUILD_OPT CARGO_PROFILE_RELEASE_CODEGEN_UNITS=$EASYPDF_CODEGEN_UNITS
 WORKDIR /build
 COPY . .
 RUN --mount=type=cache,id=easypdf-cargo-registry-cli,target=/usr/local/cargo/registry \
     --mount=type=cache,id=easypdf-cargo-git-cli,target=/usr/local/cargo/git \
-    --mount=type=cache,id=easypdf-cli-target,target=/build/target \
-    CARGO_NET_GIT_FETCH_WITH_CLI=true cargo build --release -p easypdf-cli \
+    --mount=type=cache,id=easypdf-016-cli-target,target=/build/target \
+    CARGO_NET_GIT_FETCH_WITH_CLI=true cargo build --release --locked -p easypdf-cli \
     && cp /build/target/release/easypdf-cli /easypdf-cli
 
 FROM rust-builder AS web-builder
@@ -23,8 +29,13 @@ RUN --mount=type=cache,id=easypdf-cargo-registry,target=/usr/local/cargo/registr
 WORKDIR /build
 COPY . .
 WORKDIR /build/apps/easypdf-web
+ARG EASYPDF_BUILD_JOBS=4
+ARG EASYPDF_BUILD_LTO=thin
+ARG EASYPDF_BUILD_OPT=3
+ARG EASYPDF_CODEGEN_UNITS=1
+ENV CARGO_BUILD_JOBS=$EASYPDF_BUILD_JOBS CARGO_PROFILE_RELEASE_LTO=$EASYPDF_BUILD_LTO CARGO_PROFILE_RELEASE_OPT_LEVEL=$EASYPDF_BUILD_OPT CARGO_PROFILE_RELEASE_CODEGEN_UNITS=$EASYPDF_CODEGEN_UNITS
 RUN --mount=type=cache,id=easypdf-cargo-registry,target=/usr/local/cargo/registry \
-    --mount=type=cache,id=easypdf-web-target,target=/build/target \
+    --mount=type=cache,id=easypdf-016-web-target,target=/build/target \
     --mount=type=cache,id=easypdf-trunk-tools,target=/root/.cache \
     touch /build/crates/engine/src/catalog.rs \
           /build/crates/ui-egui/src/lib.rs \
@@ -32,7 +43,15 @@ RUN --mount=type=cache,id=easypdf-cargo-registry,target=/usr/local/cargo/registr
           /build/crates/ui-egui/src/dialogs.rs \
           /build/crates/ui-egui/src/panels.rs \
           /build/apps/easypdf-web/src/main.rs \
-    && trunk build --release --public-url /editor/
+    && trunk build --release --public-url /editor/ \
+    && test -s /build/dist/web/easypdf-web-*_bg.wasm \
+    && test -s /build/dist/web/easypdf-ocr-worker-*_bg.wasm \
+    && test -s /build/dist/web/easypdf-ocr-worker-*_loader.js
+
+# The editor and the local CLI share the model pair pinned in ATTRIBUTION.toml.
+RUN --mount=type=cache,id=easypdf-cargo-registry,target=/usr/local/cargo/registry \
+    --mount=type=cache,id=easypdf-016-web-target,target=/build/target \
+    cargo xtask models /build/dist/web/models
 
 FROM php:8.3-apache@sha256:a800bbd2c0aa322702259ed475556b2cbc311076a8d3c4bba9bfe96838745472
 RUN apt-get update \
@@ -41,6 +60,7 @@ RUN apt-get update \
     && a2enmod rewrite headers \
     && rm -rf /var/lib/apt/lists/*
 ENV APACHE_DOCUMENT_ROOT=/var/www/html/public
+ENV EASYPDF_MODELS=/var/www/html/editor-dist/models
 RUN sed -ri 's!/var/www/html!${APACHE_DOCUMENT_ROOT}!g; s/AllowOverride None/AllowOverride All/g' /etc/apache2/sites-available/*.conf /etc/apache2/apache2.conf /etc/apache2/conf-available/*.conf
 COPY web-portal/ /var/www/html/
 # The documentation reuses the exact, already attributed Lucide icons shipped by the editor.

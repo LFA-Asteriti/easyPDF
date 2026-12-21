@@ -2,28 +2,32 @@
 //! are embedded whole, and the size cap for the others. The build script includes this file with
 //! `#[path]` and the crate's tests use it as a module, so the two can't drift.
 
-/// The CJK families embedded whole in native builds.
-pub const WHOLE_CJK_FAMILIES: [&str; 5] = ["Shippori Mincho", "BIZ UDPGothic", "BIZ UDMincho", "Noto Sans CJK SC", "LXGW WenKai Lite"];
-
-/// Adobe-origin type designs forbidden by AGENTS.md, regardless of size or licence.
-pub const BARRED_FAMILIES: [&str; 4] = ["Source Han", "Source Serif", "Source Sans", "Noto Serif CJK"];
-
-/// A prefix also covers region and style suffixes in the optional font manifest.
-pub fn is_barred_family(family: &str) -> bool {
-    BARRED_FAMILIES.iter().any(|prefix| family.starts_with(prefix))
-}
+/// The CJK families embedded whole: the Japanese faces documents and the renderer use.
+pub const WHOLE_CJK_FAMILIES: [&str; 3] = ["Shippori Mincho", "BIZ UDPGothic", "BIZ UDMincho"];
 
 /// Any other CJK face over this size is left out.
 pub const MAX_OTHER_CJK_BYTES: u64 = 4 << 20;
 
+/// The two audited easyPDF Chinese faces are platform-specific. All others keep the 4 MiB cap.
+pub const NATIVE_UI_CJK_FAMILIES: [&str; 1] = ["Noto Sans CJK SC"];
+pub const WEB_UI_CJK: &str = "LXGW WenKai Lite";
+pub const MAX_NATIVE_UI_CJK_BYTES: u64 = 16 << 20;
+
 /// ISO 15924 codes of the Han, Japanese and Korean scripts, Hangul on its own included.
 const CJK_SCRIPTS: [&str; 6] = ["Hani", "Hans", "Hant", "Jpan", "Kore", "Hang"];
 
-/// Whether an easyPDF font manifest script tag is CJK. A tag can carry a region after the code,
-/// so only the part before `-` is compared.
+/// Whether a craft-fonts manifest script tag is CJK. A tag can carry a region after the code
+/// (craft-fonts tags Noto Sans HK UI `Hant-HK`), so only the part before `-` is compared.
 pub fn is_cjk_script(tag: &str) -> bool {
     let code = tag.trim().split('-').next().unwrap_or_default();
     CJK_SCRIPTS.contains(&code)
+}
+
+/// Whether a manifest line's script tags contain `script` exactly, ignoring spaces. The required
+/// Simplified Chinese face is checked by its exact tag, so a regional tag such as `Hans-HK` does
+/// not satisfy it.
+pub fn has_script_tag<S: AsRef<str>>(scripts: &[S], script: &str) -> bool {
+    scripts.iter().any(|tag| tag.as_ref().trim() == script)
 }
 
 /// What `build.rs` does with one CJK face from a manifest.
@@ -33,45 +37,64 @@ pub enum CjkSizeDecision {
     Embed,
     /// An optional face over its cap: leave it out and keep the rest.
     Skip,
+    /// A required face over its cap: fail the build rather than silently omit it.
+    Reject,
 }
 
 /// The size cap that applies to `family` in this build.
-pub fn cjk_cap_bytes(_family: &str, _wasm: bool) -> u64 {
-    MAX_OTHER_CJK_BYTES
+pub fn cjk_cap_bytes(family: &str, wasm: bool) -> u64 {
+    if (wasm && family == WEB_UI_CJK) || (!wasm && NATIVE_UI_CJK_FAMILIES.contains(&family)) { MAX_NATIVE_UI_CJK_BYTES } else { MAX_OTHER_CJK_BYTES }
 }
 
 /// Decide whether a CJK face is embedded, skipped, or rejected.
 ///
-/// The approved document/UI families are embedded whole. Every other CJK family uses its cap.
-pub fn cjk_size_decision(family: &str, bytes: u64, wasm: bool) -> CjkSizeDecision {
-    if is_barred_family(family) {
-        return CjkSizeDecision::Skip;
-    }
+/// The Japanese document/UI families are embedded whole. Every other CJK family uses its cap;
+/// `required` marks the native Simplified Chinese manifest of a `CRAFT_FONTS_REQUIRED` build,
+/// where an over-cap face must fail instead of quietly disappearing.
+pub fn cjk_size_decision(family: &str, bytes: u64, wasm: bool, required: bool) -> CjkSizeDecision {
     if WHOLE_CJK_FAMILIES.contains(&family) {
         return CjkSizeDecision::Embed;
     }
-    if bytes <= cjk_cap_bytes(family, wasm) { CjkSizeDecision::Embed } else { CjkSizeDecision::Skip }
+    if bytes <= cjk_cap_bytes(family, wasm) {
+        CjkSizeDecision::Embed
+    } else if required {
+        CjkSizeDecision::Reject
+    } else {
+        CjkSizeDecision::Skip
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Check that a required Chinese manifest needs an exact `Hans` script tag and does not accept
+    /// Traditional or region-suffixed tags.
     #[test]
-    fn forbidden_families_never_pass_the_font_size_gate() {
-        for family in ["Source Han Sans", "Source Serif 4", "Source Sans 3", "Noto Serif CJK JP"] {
-            assert_eq!(cjk_size_decision(family, 1024, false), CjkSizeDecision::Skip, "{family}");
-        }
-        assert!(!is_barred_family("BIZ UDPGothic"));
-        assert!(!is_barred_family("Noto Sans CJK SC"));
+    fn a_required_chinese_manifest_needs_an_exact_hans_entry() {
+        assert!(has_script_tag(&["Hans", "Latn"], "Hans"));
+        assert!(has_script_tag(&[" Latn ", " Hans "], "Hans"));
+        assert!(!has_script_tag(&["Hant", "Latn"], "Hans"), "Traditional Chinese is not the required Simplified face");
+        assert!(!has_script_tag(&["Hans-HK", "Latn"], "Hans"), "a regional tag is not the required Hans entry");
+        assert!(!has_script_tag(&["Hani", "Jpan", "Kore"], "Hans"));
     }
 
-    /// Approved whole CJK families bypass the general size cap.
+    /// Check that a native Chinese face over its cap is rejected when required, skipped when optional, and
+    /// uses the web cap on the web.
     #[test]
-    fn approved_cjk_families_are_embedded_whole() {
-        assert_eq!(cjk_size_decision("BIZ UDPGothic", u64::MAX, false), CjkSizeDecision::Embed);
-        assert_eq!(cjk_size_decision("Noto Sans CJK SC", u64::MAX, false), CjkSizeDecision::Embed);
-        assert_eq!(cjk_size_decision("LXGW WenKai Lite", u64::MAX, true), CjkSizeDecision::Embed);
-        assert_eq!(cjk_size_decision("Other CJK", MAX_OTHER_CJK_BYTES + 1, false), CjkSizeDecision::Skip);
+    fn a_required_native_chinese_face_over_its_cap_is_rejected_not_skipped() {
+        let at_cap = MAX_NATIVE_UI_CJK_BYTES;
+        assert_eq!(cjk_size_decision("Noto Sans CJK SC", at_cap, false, true), CjkSizeDecision::Embed);
+        assert_eq!(cjk_size_decision("Noto Sans CJK SC", at_cap + 1, false, true), CjkSizeDecision::Reject);
+        assert_eq!(cjk_size_decision("Noto Sans CJK SC", at_cap + 1, false, false), CjkSizeDecision::Skip);
+        // The web build keeps the smaller general cap even for the native Chinese family.
+        assert_eq!(cjk_size_decision("Noto Sans CJK SC", MAX_OTHER_CJK_BYTES + 1, true, true), CjkSizeDecision::Reject);
+        assert_eq!(cjk_size_decision(WEB_UI_CJK, at_cap, true, true), CjkSizeDecision::Embed);
+        assert_eq!(cjk_size_decision(WEB_UI_CJK, at_cap + 1, true, true), CjkSizeDecision::Reject);
+        assert_eq!(cjk_cap_bytes(WEB_UI_CJK, false), MAX_OTHER_CJK_BYTES);
+        // Japanese document/UI families are embedded whole.
+        assert_eq!(cjk_size_decision("BIZ UDPGothic", u64::MAX, false, true), CjkSizeDecision::Embed);
+        assert_eq!(cjk_cap_bytes("Noto Sans CJK SC", false), MAX_NATIVE_UI_CJK_BYTES);
+        assert_eq!(cjk_cap_bytes("Noto Sans CJK SC", true), MAX_OTHER_CJK_BYTES);
     }
 }

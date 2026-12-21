@@ -5,6 +5,9 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use craft::docpath::names::{CopyNumbering, safe_file_stem, unique_file_name};
+#[cfg(not(target_arch = "wasm32"))]
+use craft::host::WriteIntent;
 use easypdf_engine::{EditError, SourceKind};
 
 use crate::EasyPdfApp;
@@ -33,10 +36,10 @@ impl EasyPdfApp {
         I: IntoIterator<Item = Result<(String, Vec<u8>), (String, String)>>,
     {
         let mut used = HashSet::new();
+        #[cfg(not(target_arch = "wasm32"))]
         let mut made = 0usize;
         let mut refused = Vec::new();
-        #[cfg(target_arch = "wasm32")]
-        let batch = crate::editing::WebBatchWrites::new();
+
         for file in files {
             let (name, bytes) = match file {
                 Ok(file) => file,
@@ -45,7 +48,7 @@ impl EasyPdfApp {
                     continue;
                 }
             };
-            let (kind, pdf) = match self.session.convert_to_pdf(&name, &Arc::new(bytes)) {
+            let (kind, pdf) = match self.session.convert_to_pdf_inline(&name, &Arc::new(bytes)) {
                 Ok(converted) => converted,
                 Err(error) => {
                     refused.push(format!("{name} ({error})"));
@@ -56,53 +59,33 @@ impl EasyPdfApp {
                 refused.push(format!("{name} ({})", tl!("already a PDF")));
                 continue;
             }
-            let base = crate::files::file_stem_from_user(stem(&name));
+            let base = safe_file_stem(stem(&name), "pdf");
             let base = if base.is_empty() { "document" } else { &base };
-            let mut output = None;
-            for number in 1..10_000 {
-                let filename = if number == 1 { format!("{base}.pdf") } else { format!("{base} ({number}).pdf") };
-                let candidate = dir.as_ref().map(|d| d.join(&filename));
-                if !used.contains(&filename.to_lowercase()) && !candidate.as_ref().is_some_and(|path| path.exists()) {
-                    used.insert(filename.to_lowercase());
-                    output = Some((filename, candidate));
-                    break;
+            let filename = unique_file_name(&format!("{base}.pdf"), CopyNumbering::Parenthesized, |candidate| {
+                used.contains(&candidate.to_lowercase()) || dir.as_ref().is_some_and(|d| self.host.files().exists(&d.join(candidate)))
+            });
+            used.insert(filename.to_lowercase());
+            #[cfg(target_arch = "wasm32")]
+            self.queue_web_export(filename, pdf.to_vec(), |_, _, _| {});
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let path = dir.as_ref().map_or_else(|| PathBuf::from(&filename), |d| d.join(&filename));
+                match self.host.files().write(&path, &pdf, WriteIntent::SaveAs) {
+                    Ok(_) => made += 1,
+                    Err(error) => refused.push(format!("{filename} ({error})")),
                 }
             }
-            let Some((filename, target)) = output else {
-                refused.push(format!("{name} ({})", tl!("no unused output name")));
-                continue;
-            };
-            #[cfg(not(target_arch = "wasm32"))]
-            let result = match target {
-                Some(path) => crate::editing::write_atomically(&path.to_string_lossy(), &pdf).map_err(|e| e.to_string()),
-                None => Err(tl!("no output folder was chosen").to_string()),
-            };
-            #[cfg(target_arch = "wasm32")]
-            let result = {
-                let _ = target;
-                batch.queue(&filename, &pdf);
-                Ok::<(), String>(())
-            };
-            match result {
-                Ok(()) => made += 1,
-                Err(error) => refused.push(format!("{filename} ({error})")),
-            }
         }
-        if made > 0 {
-            #[cfg(not(target_arch = "wasm32"))]
-            if let Some(dir) = &dir {
-                self.notify_fmt("Wrote {n} files to {dir}", &[("n", &made.to_string()), ("dir", &dir.display().to_string())]);
-            }
-            // In a browser the PDFs are queued for the destination prompt. Each prompt reports
-            // its own outcome, including cancellation; a queued file is not a download yet.
+        #[cfg(not(target_arch = "wasm32"))]
+        if made > 0
+            && let Some(dir) = &dir
+        {
+            self.notify_fmt("Wrote {n} files to {dir}", &[("n", &made.to_string()), ("dir", &dir.display().to_string())]);
         }
         let omitted = (!refused.is_empty()).then(|| crate::i18n::fmt(tl!("Left out: {names}"), &[("names", &refused.join(", "))]));
-        #[cfg(not(target_arch = "wasm32"))]
         if let Some(omitted) = omitted {
             self.notify(omitted);
         }
-        #[cfg(target_arch = "wasm32")]
-        batch.finish(self, omitted);
     }
 
     /// Convert the picked files, join them in the order picked, and open the result in the page
@@ -118,7 +101,7 @@ impl EasyPdfApp {
         let sources = std::iter::from_fn(|| {
             loop {
                 match files.next()? {
-                    Ok((name, bytes)) => match session.convert_to_pdf(&name, &Arc::new(bytes)) {
+                    Ok((name, bytes)) => match session.convert_to_pdf_inline(&name, &Arc::new(bytes)) {
                         Ok((_, pdf)) => {
                             converted += 1;
                             return Some(Ok((stem(&name).to_string(), pdf, None)));

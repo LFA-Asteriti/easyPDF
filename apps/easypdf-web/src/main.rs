@@ -3,15 +3,19 @@
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+// PLAN: apps/easypdf-web/Cargo.toml needs `craft = { workspace = true, features = ["host", "platform", "ui", "web-host"] }`; the manifest is not in this set's Files table.
+
+#[cfg(any(target_arch = "wasm32", test))]
+mod api;
+
 #[cfg(target_arch = "wasm32")]
 fn main() {
-    use easypdf_ui_egui::EasyPdfApp;
-    use eframe::wasm_bindgen::JsCast;
+    use std::sync::Arc;
+
+    use easypdf_ui_egui::{AppServices, EasyPdfApp};
 
     let options = eframe::WebOptions { renderer: eframe::Renderer::Glow, ..Default::default() };
     wasm_bindgen_futures::spawn_local(async move {
-        // The protected portal exposes personal UI preferences. Standalone `trunk serve`
-        // simply receives no remote preference and keeps eframe's browser storage.
         let remote_preferences = fetch_tool_preferences().await.ok();
         let remote_connected = fetch_connected_snapshot().await.ok();
         let user_id = remote_connected.as_ref().map(|snapshot| snapshot.account.id).or_else(|| remote_preferences.as_ref().map(|value| value.4));
@@ -29,25 +33,46 @@ fn main() {
                 eframe::web_sys::console::warn_1(&format!("easyPDF: could not remove another account's settings: {error}").into());
             }
         }
-        let Some(canvas) = web_sys::window()
-            .and_then(|w| w.document())
-            .and_then(|d| d.get_element_by_id("easypdf"))
-            .and_then(|e| e.dyn_into::<web_sys::HtmlCanvasElement>().ok())
-        else {
-            return;
-        };
-        let host_canvas = canvas.clone();
-        let error_canvas = canvas.clone();
+        let Some(canvas) = app_canvas() else { return };
         let started = eframe::WebRunner::new()
             .start(
                 canvas,
                 options,
                 Box::new(move |cc| {
-                    let mut app = EasyPdfApp::new();
+                    // `settings::open()` is a store over `craft::settings::LocalStorageFiles` on wasm32, with the former PrintCraft key migrated.
+                    let settings = easypdf_ui_egui::settings::open_web(user_id);
+                    install_runtime(cc, startup_lang(settings.get().behavior.language.as_deref()))?;
+                    let ctx = cc.egui_ctx.clone();
+                    let wake = craft::host::Wake::new(move || ctx.request_repaint());
+                    // Files to open: a `?file=` download, the embedding page's `easypdf:open`, a drop.
+                    let (intake, opens) = craft::platform::open::FileIntake::new(wake.clone());
+                    // Picks read the browser's files, holding at most `MAX_OPEN_BYTES` until they are taken; saves go
+                    // through the browser's save picker or download.
+                    let limits = craft::platform::browser_files::PickLimits {
+                        pending_bytes: usize::try_from(host::MAX_OPEN_BYTES).unwrap_or(usize::MAX),
+                        ..craft::platform::browser_files::PickLimits::DEFAULT
+                    };
+                    let files = craft::platform::browser_files::BrowserFiles::new(move || wake.wake())
+                        .limits(limits)
+                        .page_saves(craft_web_host::files::page_save);
+                    let app_host = craft::host::Host::builder(easypdf_ui_egui::APP_INFO)
+                        .files(Arc::new(files))
+                        .i18n(easypdf_ui_egui::i18n::host_catalogs())
+                        .build();
+                    let mut app = EasyPdfApp::with_host(Arc::new(app_host), AppServices::system(&cc.egui_ctx, intake));
+                    app.session = std::mem::take(&mut app.session).with_wall_clock(
+                        || (js_sys::Date::now() / 1000.0).floor() as i64,
+                        // JavaScript reports minutes west of UTC; the session uses seconds east.
+                        || (-js_sys::Date::new_0().get_timezone_offset() * 60.0) as i64,
+                    );
+                    app.apply_settings(settings.get());
                     let (storage_key, recent_scope) = app.configure_web_account(user_id);
                     // "printcraft": settings saved under the app's former name, PrintCraft.
-                    if let Some(json) = cc.storage.and_then(|storage| storage.get_string(&storage_key)) {
-                        app.restore(&json);
+                    if settings.get().product.is_none()
+                        && let Some(json) = cc.storage.and_then(|storage| storage.get_string(&storage_key))
+                    {
+                        let (legacy, _) = easypdf_ui_egui::settings::import_json(&json);
+                        app.apply_settings(&legacy);
                     }
                     if let Some((order, recommended, menu_order, csrf, _)) = remote_preferences.clone() {
                         let value = serde_json::json!({
@@ -55,7 +80,7 @@ fn main() {
                             "recommended_tools": recommended,
                             "menu_tool_order": menu_order
                         });
-                        app.restore(&value.to_string());
+                        app.restore_product(&value.to_string());
                         let order_csrf = csrf.clone();
                         app.tool_order_changed = Some(Box::new(move |order| {
                             let csrf = order_csrf.clone();
@@ -120,35 +145,32 @@ fn main() {
                         app.preferences_page = true;
                         app.connected.tab = easypdf_ui_egui::connected::PreferencesTab::Account;
                     }
+                    app.attach_settings(settings);
                     // `?file=<url>` opens a PDF from a URL (same-origin or CORS-enabled).
                     if let Some(url) = query_param("file") {
-                        let inbox = app.startup_inbox.clone();
-                        let failed = app.failed_inbox.clone();
+                        let opens = opens.clone();
                         let ctx = cc.egui_ctx.clone();
                         wasm_bindgen_futures::spawn_local(async move {
                             let name = url.rsplit('/').next().unwrap_or("document.pdf").split('?').next().unwrap_or("document.pdf").to_string();
                             match fetch_bytes(&url).await {
-                                Ok(bytes) => {
-                                    if let Ok(mut q) = inbox.lock() {
-                                        q.push((name, bytes));
-                                    }
-                                }
+                                Ok(bytes) => opens.open_bytes(name, Arc::from(bytes)),
                                 Err(e) => {
                                     eframe::web_sys::console::error_1(&format!("easyPDF: could not fetch {url}: {e}").into());
                                     // Shown in the app too, not only in the console (#173).
-                                    if let Ok(mut q) = failed.lock() {
-                                        q.push((name, e));
-                                    }
+                                    let text = easypdf_ui_egui::i18n::fmt(
+                                        easypdf_ui_egui::i18n::t("Couldn't open {name}: {e}"),
+                                        &[("name", &name), ("e", &e)],
+                                    );
+                                    let _ = craft::ui::notices::NoticeCenter::new().post(&ctx, &craft::ui::notices::PostedNotice::new(text), &[]);
                                 }
                             }
-                            ctx.request_repaint();
                         });
                     }
-                    // eframe never raises a close request on a browser reload or tab close, so `guard_quit` never
-                    // prompts; ask the browser to confirm instead while a document has unsaved work (#812).
-                    warn_before_unload(app.unsaved_flag.clone());
-                    // A same-origin iframe or a page hosting the canvas receives files and saves.
-                    if let Some(bridge) = host::Bridge::connect(&host_canvas) {
+                    // Host modes (`host` below, over `craft-web-host`): `?host=parent`, a
+                    // same-origin page embedding easyPDF in an iframe (such as the Nextcloud
+                    // app), or `data-host="page"` on the canvas, a host that runs the module in
+                    // its own document.
+                    if let Some(bridge) = app_canvas().as_ref().and_then(host::Bridge::connect) {
                         // `?author=`: the host's name for the user signs their comments,
                         // unless they chose a name in easyPDF (the web default is "Guest").
                         if let Some(author) = query_param("author").map(|a| a.trim().to_string()).filter(|a| !a.is_empty())
@@ -156,7 +178,7 @@ fn main() {
                         {
                             app.comment_prefs.author = author.chars().take(200).collect();
                         }
-                        bridge.listen(app.startup_inbox.clone(), cc.egui_ctx.clone());
+                        bridge.listen(opens.clone());
                         app.host_save = Some(bridge.save_fn());
                         app.host_dirty = Some(bridge.dirty_fn());
                         bridge.post_ready();
@@ -165,19 +187,27 @@ fn main() {
                             &"easyPDF: ?host=parent needs a framing page on the same origin; saves download instead".into(),
                         );
                     }
+                    // `?control`: `window.easypdf`, the page's command API (`api`). Opt-in: the control
+                    // channel keeps the accessibility tree of every frame.
+                    if query_param("control").is_some() {
+                        let (requests, receiver) = std::sync::mpsc::channel();
+                        app.attach_control(craft::automation::ControlChannel::new(receiver));
+                        api::install(requests);
+                    }
                     Ok(Box::new(app))
                 }),
             )
             .await;
         if let Err(e) = started {
             eframe::web_sys::console::error_1(&e);
-            if let Some(bridge) = host::Bridge::connect(&error_canvas) {
+            if let Some(bridge) = app_canvas().as_ref().and_then(host::Bridge::connect) {
                 bridge.post_failed(&e.as_string().unwrap_or_else(|| format!("{e:?}")));
             }
         }
     });
 }
 
+/// The language the interface starts in: the saved preference, else the browser's.
 #[cfg(target_arch = "wasm32")]
 async fn logout(csrf: &str, storage_key: &str, recent_scope: &str) -> Result<(), String> {
     use eframe::wasm_bindgen::{JsCast, JsValue};
@@ -229,7 +259,9 @@ fn prune_storage(storage: &web_sys::Storage, current_key: Option<&str>) -> Resul
     let mut remove = Vec::new();
     for index in 0..storage.length().map_err(|error| format!("{error:?}"))? {
         let Some(key) = storage.key(index).map_err(|error| format!("{error:?}"))? else { continue };
-        if (key.starts_with("easypdf-user-") || key.starts_with("easypdf-session-")) && current_key != Some(key.as_str()) {
+        if (key.starts_with("easypdf-user-") || key.starts_with("easypdf-session-"))
+            && !current_key.is_some_and(|k| key == k || key.strip_prefix(k).is_some_and(|tail| tail.starts_with('/')))
+        {
             remove.push(key);
         }
     }
@@ -462,17 +494,24 @@ async fn send_connected_command(command: easypdf_ui_egui::connected::Command, cs
 }
 
 #[cfg(target_arch = "wasm32")]
-fn warn_before_unload(unsaved: std::sync::Arc<std::sync::atomic::AtomicBool>) {
-    use eframe::wasm_bindgen::{JsCast, closure::Closure};
-    let Some(window) = web_sys::window() else { return };
-    let handler = Closure::<dyn FnMut(web_sys::Event)>::new(move |event: web_sys::Event| {
-        if unsaved.load(std::sync::atomic::Ordering::Relaxed) {
-            event.prevent_default();
-        }
-    });
-    if window.add_event_listener_with_callback("beforeunload", handler.as_ref().unchecked_ref()).is_ok() {
-        handler.forget();
-    }
+fn startup_lang(saved: Option<&str>) -> easypdf_ui_egui::i18n::Lang {
+    use easypdf_ui_egui::i18n::{AUTO, Lang, normalize_pref};
+    Lang::from_pref(saved.and_then(normalize_pref).unwrap_or(AUTO))
+}
+
+/// Installs the framework runtime on eframe's context, with the interface fonts of `lang`. Once
+/// per context, before the app is built. The browser draws the page's frame and opens no OS
+/// windows, so the spec names no frame and no app id.
+#[cfg(target_arch = "wasm32")]
+fn install_runtime(cc: &eframe::CreationContext<'_>, lang: easypdf_ui_egui::i18n::Lang) -> Result<(), String> {
+    use craft::host::target::ShellInfo;
+    use craft::ui::InstallSpec;
+    let ctx = cc.egui_ctx.clone();
+    let system = craft::ui::runtime::env::SystemReader::start(move || ctx.request_repaint());
+    let spec = InstallSpec::new(ShellInfo::default(), std::sync::Arc::new(craft::window::system::SystemWindows)).system(system);
+    craft::ui::shell::embed::install(&cc.egui_ctx, spec, &easypdf_ui_egui::fonts::ui_fonts(lang))
+        .map(drop)
+        .map_err(|error| format!("the runtime could not be installed: {error}"))
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -494,188 +533,115 @@ async fn fetch_bytes(url: &str) -> Result<Vec<u8>, String> {
     Ok(js_sys::Uint8Array::new(&buf).to_vec())
 }
 
-/// The host bridge uses postMessage for a same-origin parent iframe or CustomEvents on a
-/// `data-host="page"` canvas. Parent mode wins when both are requested.
+/// The app's canvas: the one element `index.html` and every embedding page must provide, with
+/// the id the app looks up.
+#[cfg(target_arch = "wasm32")]
+fn app_canvas() -> Option<web_sys::HtmlCanvasElement> {
+    use eframe::wasm_bindgen::JsCast;
+    web_sys::window()?.document()?.get_element_by_id("easypdf").and_then(|e| e.dyn_into::<web_sys::HtmlCanvasElement>().ok())
+}
+
+/// Host modes: how the page embedding easyPDF passes files in and takes saves back. The messages
+/// and the two transports are `craft-web-host`'s (storytold/craft-libs), the same contract as the
+/// other Craft apps' bridges, with the `easypdf:` prefix. This module is easyPDF's part of it.
 ///
-/// - `easypdf:ready` (to the parent): the app is listening; send files now.
-/// - `easypdf:open` (from the parent): `{ name, bytes }`, where `bytes` is an `ArrayBuffer` or
-///   `Uint8Array` holding a PDF. It opens in a tab, like a `?file=` URL.
-/// - `easypdf:save` (to the parent): `{ name, saveAs, bytes }` when the user saves; `bytes` is
-///   a transferred `ArrayBuffer`. The parent stores the file (and reports its own errors).
-/// - `easypdf:dirty` (to the parent): `{ dirty }` whenever unsaved work appears or goes away.
-/// - `easypdf:failed` (to the parent): `{ error }` when the app couldn't start.
-///
-/// Parent messages are restricted to the same origin and the actual framing window.
+/// - `?host=parent` is the `postMessage` bridge for a same-origin page that embeds easyPDF in an
+///   iframe (such as the Nextcloud app). With a parent on another origin there is no bridge: the
+///   app runs as if unframed and saves download (#2167). `data-host="page"` on the app's canvas
+///   is for a host that loads the module into its own document, with no iframe: the same messages
+///   travel as DOM `CustomEvent`s on that canvas. `?host=parent` wins when both are present.
+/// - `easypdf:ready` once the app is listening; send files now. easyPDF reads bytes, so it
+///   says `file: false` and a host sends `bytes`.
+/// - `easypdf:open` (from the host): `{ name, bytes }` holding a PDF. It opens in a tab, like a
+///   `?file=` URL; a file over [`host::MAX_OPEN_BYTES`] is refused before it is copied.
+/// - `easypdf:save` (to the host): `{ name, saveAs, bytes }` when the user saves through the
+///   connected bridge. The host stores the file and reports its own errors.
+/// - `easypdf:dirty` whenever unsaved work appears or goes away, `easypdf:failed` when the app
+///   couldn't start.
 #[cfg(target_arch = "wasm32")]
 mod host {
-    use eframe::wasm_bindgen::{JsCast, JsValue, closure::Closure};
+    use std::rc::Rc;
+    use std::sync::Arc;
+
+    use craft::platform::open::IntakeSender;
+    use craft_web_host::web::{FileData, Host, Message};
+
+    /// The app id in the host messages (`easypdf:ready`).
+    const APP: &str = "easypdf";
+
+    /// The name a file gets when the host sent none (the crate says `document` for a blank name).
+    const DEFAULT_NAME: &str = "document.pdf";
+
+    /// The largest file the host may hand over to open, checked before it is copied (the app's own readers have their own limits).
+    pub(super) const MAX_OPEN_BYTES: u64 = 512 << 20;
 
     #[derive(Clone)]
     pub struct Bridge {
-        transport: Transport,
-    }
-
-    #[derive(Clone)]
-    enum Transport {
-        Parent { window: web_sys::Window, parent: web_sys::Window, origin: String },
-        Page { canvas: web_sys::EventTarget },
+        host: Rc<Host>,
     }
 
     impl Bridge {
-        /// A cross-origin iframe has no bridge, so saves fall back to downloads.
+        /// The bridge for this page, or `None` when easyPDF isn't hosted: no `?host=parent` and
+        /// no `data-host="page"` on the canvas, an unframed `?host=parent` page, or a parent on
+        /// another origin (messages only go to this origin, so the browser would drop every save
+        /// without an error while the document showed as saved, #2167).
         pub fn connect(canvas: &web_sys::HtmlCanvasElement) -> Option<Self> {
-            let window = web_sys::window()?;
-            if super::query_param("host").as_deref() == Some("parent") {
-                let parent = window.parent().ok().flatten()?;
-                if js_sys::Object::is(&parent, &window) {
-                    return None;
-                }
-                let origin = window.location().origin().ok()?;
-                if parent.location().origin().ok()? != origin {
-                    return None;
-                }
-                Some(Self { transport: Transport::Parent { window, parent, origin } })
-            } else if canvas.get_attribute("data-host").as_deref() == Some("page") {
-                Some(Self { transport: Transport::Page { canvas: canvas.clone().into() } })
-            } else {
-                None
-            }
-        }
-
-        fn post(&self, message: &js_sys::Object, transfer: Option<&JsValue>) -> Result<(), String> {
-            match &self.transport {
-                Transport::Parent { parent, origin, .. } => {
-                    let sent = match transfer {
-                        Some(t) => parent.post_message_with_transfer(message, origin, &js_sys::Array::of1(t)),
-                        None => parent.post_message(message, origin),
-                    };
-                    sent.map_err(|e| e.as_string().unwrap_or_else(|| format!("{e:?}")))
-                }
-                Transport::Page { canvas } => {
-                    let name = string(&message.clone().into(), "type").ok_or("host message has no type")?;
-                    let detail = js_sys::Object::new();
-                    for key in js_sys::Object::keys(message).iter() {
-                        if key.as_string().as_deref() == Some("type") {
-                            continue;
-                        }
-                        let value = js_sys::Reflect::get(message, &key).map_err(|e| format!("{e:?}"))?;
-                        js_sys::Reflect::set(&detail, &key, &value).map_err(|e| format!("{e:?}"))?;
-                    }
-                    let init = web_sys::CustomEventInit::new();
-                    init.set_detail(&detail.into());
-                    let event = web_sys::CustomEvent::new_with_event_init_dict(&name, &init)
-                        .map_err(|e| e.as_string().unwrap_or_else(|| format!("{e:?}")))?;
-                    canvas.dispatch_event(&event).map_err(|e| e.as_string().unwrap_or_else(|| format!("{e:?}")))?;
-                    Ok(())
-                }
-            }
+            Some(Self { host: Rc::new(Host::connect(APP, canvas)?) })
         }
 
         pub fn post_ready(&self) {
-            if let Some(m) = message(&[
-                ("type", "easypdf:ready".into()),
-                ("version", "1".into()),
-                ("appVersion", env!("CARGO_PKG_VERSION").into()),
-                ("file", false.into()),
-            ]) {
-                let _ = self.post(&m, None);
-            }
+            let _ = self.host.post_ready(env!("CARGO_PKG_VERSION"), false);
         }
 
-        /// The app couldn't start (no WebGL, for example): let the parent say so.
+        /// The app couldn't start (no WebGL, for example): let the host say so.
         pub fn post_failed(&self, error: &str) {
-            if let Some(m) = message(&[("type", "easypdf:failed".into()), ("error", error.into())]) {
-                let _ = self.post(&m, None);
-            }
+            let _ = self.host.post_failed(error, None);
         }
 
-        /// Hear `easypdf:open` from the parent and queue the file like a `?file=` download.
-        pub fn listen(&self, inbox: easypdf_ui_egui::Inbox, ctx: egui::Context) {
-            match &self.transport {
-                Transport::Parent { window, parent, origin } => {
-                    let (parent, origin, window) = (parent.clone(), origin.clone(), window.clone());
-                    let on_message = Closure::<dyn Fn(web_sys::MessageEvent)>::new(move |event: web_sys::MessageEvent| {
-                        if event.origin() == origin && event.source().is_some_and(|s| js_sys::Object::is(&s, &parent)) {
-                            queue_open(&event.data(), &inbox, &ctx);
-                        }
-                    });
-                    if window.add_event_listener_with_callback("message", on_message.as_ref().unchecked_ref()).is_ok() {
-                        on_message.forget();
-                    }
+        /// Hear `easypdf:open` and hand the file to the app's intake, like a `?file=` download.
+        pub fn listen(&self, opens: IntakeSender) {
+            self.host.listen(move |message| {
+                if let Message::Open { name, data } = message {
+                    queue_open(&name, &data, &opens);
                 }
-                Transport::Page { canvas } => {
-                    let on_event = Closure::<dyn Fn(web_sys::CustomEvent)>::new(move |event: web_sys::CustomEvent| {
-                        queue_open(&event.detail(), &inbox, &ctx);
-                    });
-                    if canvas.add_event_listener_with_callback("easypdf:open", on_event.as_ref().unchecked_ref()).is_ok() {
-                        on_event.forget();
-                    }
-                }
-            }
+            });
         }
 
         pub fn save_fn(&self) -> easypdf_ui_egui::HostSaveFn {
-            let bridge = self.clone();
-            Box::new(move |name: &str, bytes: &[u8], save_as: bool| {
-                let buffer = js_sys::Uint8Array::from(bytes).buffer();
-                let m =
-                    message(&[("type", "easypdf:save".into()), ("name", name.into()), ("saveAs", save_as.into()), ("bytes", buffer.clone().into())])
-                        .ok_or_else(|| "couldn't build the message".to_string())?;
-                bridge.post(&m, Some(&buffer))
-            })
+            let host = self.host.clone();
+            Box::new(move |name, bytes, save_as| host.post_save(name, bytes, None, save_as))
         }
 
         pub fn dirty_fn(&self) -> easypdf_ui_egui::HostDirtyFn {
-            let bridge = self.clone();
+            let host = self.host.clone();
+            // A host starts out clean: the first report is a change only when it is dirty.
             let mut last = false;
             Box::new(move |dirty: bool| {
                 if dirty != last {
                     last = dirty;
-                    if let Some(m) = message(&[("type", "easypdf:dirty".into()), ("dirty", dirty.into())]) {
-                        let _ = bridge.post(&m, None);
-                    }
+                    host.post_dirty(dirty);
                 }
             })
         }
     }
 
-    fn message(fields: &[(&str, JsValue)]) -> Option<js_sys::Object> {
-        let m = js_sys::Object::new();
-        for (key, value) in fields {
-            js_sys::Reflect::set(&m, &JsValue::from_str(key), value).ok()?;
-        }
-        Some(m)
-    }
-
-    fn string(data: &JsValue, key: &str) -> Option<String> {
-        js_sys::Reflect::get(data, &JsValue::from_str(key)).ok()?.as_string()
-    }
-
-    fn queue_open(data: &JsValue, inbox: &easypdf_ui_egui::Inbox, ctx: &egui::Context) {
-        if string(data, "type").as_deref().is_some_and(|kind| kind != "easypdf:open") {
-            return;
-        }
-        let name = string(data, "name").unwrap_or_default();
-        let name = name.rsplit(['/', '\\']).next().unwrap_or_default();
-        let name: String = name.chars().filter(|c| !c.is_control()).collect();
-        let name = name.trim();
-        let name = if name.is_empty() || name == "." || name == ".." { "document.pdf".to_string() } else { name.chars().take(255).collect() };
-        let Ok(bytes) = js_sys::Reflect::get(data, &JsValue::from_str("bytes")) else { return };
-        let array = if let Some(array) = bytes.dyn_ref::<js_sys::Uint8Array>() {
-            array.clone()
-        } else if bytes.is_instance_of::<js_sys::ArrayBuffer>() {
-            js_sys::Uint8Array::new(&bytes)
-        } else {
+    /// The `easypdf:open` payload, `{ name, bytes }` where `bytes` holds a PDF: hand it to the
+    /// intake, which wakes the app. The crate has cleaned the name (and cut it to 255
+    /// characters); a blank one comes as `document` and becomes `document.pdf`.
+    fn queue_open(name: &str, data: &FileData, opens: &IntakeSender) {
+        let name = if name == "document" { DEFAULT_NAME } else { name }.to_string();
+        let FileData::Bytes(view) = data else {
+            eframe::web_sys::console::warn_1(&format!("easyPDF: host file {name} came as a File; easyPDF reads bytes only; not opened").into());
             return;
         };
-        if array.length() as u64 > 512 << 20 {
-            eframe::web_sys::console::warn_1(&"easyPDF: host file exceeds the 512 MiB open limit".into());
+        // A file from the host is untrusted input: refuse an oversized one before copying it into the app's memory.
+        if data.size() > MAX_OPEN_BYTES as f64 {
+            eframe::web_sys::console::warn_1(
+                &format!("easyPDF: host file is {} bytes, over the {} MiB host open limit; not opened", data.size(), MAX_OPEN_BYTES >> 20).into(),
+            );
             return;
         }
-        if let Ok(mut q) = inbox.lock() {
-            q.push((name, array.to_vec()));
-        }
-        ctx.request_repaint();
+        opens.open_bytes(name, Arc::from(view.to_vec()));
     }
 }
 

@@ -3,6 +3,8 @@ declare(strict_types=1);
 
 require dirname(__DIR__, 2) . '/src/bootstrap.php';
 require_user();
+// A large WASM or model response must not block other requests from this session.
+session_write_close();
 
 $requestPath = (string) (parse_url($_SERVER['REQUEST_URI'] ?? '/editor/', PHP_URL_PATH) ?: '/editor/');
 $relative = rawurldecode((string) preg_replace('#^/editor/?#', '', $requestPath));
@@ -20,6 +22,7 @@ $mimeTypes = [
     'js' => 'text/javascript; charset=utf-8',
     'mjs' => 'text/javascript; charset=utf-8',
     'wasm' => 'application/wasm',
+    'onnx' => 'application/octet-stream',
     'css' => 'text/css; charset=utf-8',
     'json' => 'application/json; charset=utf-8',
     'svg' => 'image/svg+xml',
@@ -62,7 +65,12 @@ header('X-Frame-Options: SAMEORIGIN');
 header("Content-Security-Policy: default-src 'self'; script-src {$scriptPolicy}; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' blob:; worker-src 'self' blob:; font-src 'self'; object-src 'none'; frame-ancestors 'self'; base-uri 'self'");
 header('Content-Type: ' . $mimeTypes[$extension]);
 header('Content-Length: ' . ($contents === null ? filesize($file) : strlen($contents)));
-header($extension === 'html' ? 'Cache-Control: private, no-store' : 'Cache-Control: private, max-age=31536000, immutable');
+$cachePolicy = match ($extension) {
+    'html' => 'private, no-store',
+    'onnx' => 'private, no-cache',
+    default => 'private, max-age=31536000, immutable',
+};
+header('Cache-Control: ' . $cachePolicy);
 if ($contents === null) {
     readfile($file);
 } else {

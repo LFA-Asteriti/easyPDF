@@ -24,6 +24,7 @@ param(
   [switch] $SkipBuild
 )
 $ErrorActionPreference = 'Stop'
+if ($BuildOnly -and -not $Nightly) { throw '-BuildOnly is only for secret-free nightly compilation' }
 $Root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 
 function Invoke-Native([string] $What, [scriptblock] $Block) {
@@ -55,7 +56,14 @@ if (-not $env:EASYPDF_BUILD_DATE) { $env:EASYPDF_BUILD_DATE = (Get-Date).ToUnive
 
 Write-Output "easyPDF $Version for Windows $Arch ($Target)"
 
+# A nightly build is a separate channel: it delegates to nightly.ps1 before any stable packaging.
+if ($Nightly) {
+  & (Join-Path $PSScriptRoot 'nightly.ps1') -Arch $Arch -Version $Version -Target $Target -TargetDir $TargetDir -Dist $Dist -SkipBuild:$SkipBuild -BuildOnly:$BuildOnly
+  return
+}
+
 if (-not $SkipBuild) {
+  $env:EASYPDF_BUILD_CHANNEL = 'stable'
   # Static CRT: no VC++ redistributable needed. Scoped to the target so host build scripts and
   # proc-macros are unaffected.
   $flagVar = 'CARGO_TARGET_' + ($Target.ToUpper() -replace '-', '_') + '_RUSTFLAGS'
@@ -124,8 +132,10 @@ foreach ($ofl in $fontNotices) {
 
 # ---- MSI ---------------------------------------------------------------------------------------
 $Msi = Join-Path $Dist "easypdf-$Version-windows-$Arch.msi"
+$UtilExtension = 'WixToolset.Util.wixext/5.0.2'
+Invoke-Native 'WiX close-application support' { wix extension add $UtilExtension }
 Invoke-Native 'wix build' {
-  wix build (Join-Path $PSScriptRoot 'easypdf.wxs') -arch $Arch `
+  wix build (Join-Path $PSScriptRoot 'easypdf.wxs') -arch $Arch -ext $UtilExtension `
     (Join-Path $PSScriptRoot 'installer-ui.wxs') `
     -d "Version=$MsiVersion" -d "BinDir=$Stage" -d "ModelsDir=$Models" -d "IconPath=$(Join-Path $Root 'assets\app-icon\easypdf.ico')" `
     -d "DocsDir=$Docs" -d "HasEasyPdfFontLicences=$HasEasyPdfFontLicences" `

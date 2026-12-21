@@ -1,16 +1,23 @@
 name: easyPDF unsigned desktop release
 
-# Run only after the source PR has merged and the normal CI is green.
+# A same-repository release PR builds artifacts on full-ci. Only a manual main run can draft a release.
 # Artifacts are unsigned. This workflow creates a draft for a final download check.
 on:
   workflow_dispatch:
+  pull_request:
+    types: [labeled, synchronize]
+    branches: [main]
 
 permissions:
   contents: read
 
 jobs:
   windows:
-    if: github.ref == 'refs/heads/main'
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository &&
+       github.head_ref == 'release/easypdf-0.1.6' && contains(github.event.pull_request.labels.*.name, 'full-ci') &&
+       (github.event.action == 'synchronize' || github.event.label.name == 'full-ci'))
     runs-on: windows-latest
     timeout-minutes: 180
     env:
@@ -23,7 +30,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: storytold/craft-i18n
-          ref: 575cfdef63227b14daf173b8cc87928bfdfa325e
+          ref: 866aff71dd63d8369eb100b9c432b5af1400c22a
           path: craft-i18n
           persist-credentials: false
       - name: Install Rust and WiX
@@ -39,6 +46,13 @@ jobs:
       - name: Package Windows x64
         shell: pwsh
         run: ./packaging/windows/package.ps1 -Arch x64
+      - name: Test 0.1.5 upgrade and unsaved edits on disposable Windows
+        if: github.event_name == 'pull_request'
+        shell: pwsh
+        timeout-minutes: 14
+        env:
+          EASYPDF_TEST_RUNNER: ${{ runner.environment }}
+        run: ./packaging/windows/test-upgrade-016.ps1 -Candidate dist/release/easypdf-0.1.6-windows-x64.msi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: easypdf-windows
@@ -46,7 +60,11 @@ jobs:
           if-no-files-found: error
 
   linux:
-    if: github.ref == 'refs/heads/main'
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository &&
+       github.head_ref == 'release/easypdf-0.1.6' && contains(github.event.pull_request.labels.*.name, 'full-ci') &&
+       (github.event.action == 'synchronize' || github.event.label.name == 'full-ci'))
     runs-on: ubuntu-22.04
     timeout-minutes: 180
     env:
@@ -59,7 +77,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: storytold/craft-i18n
-          ref: 575cfdef63227b14daf173b8cc87928bfdfa325e
+          ref: 866aff71dd63d8369eb100b9c432b5af1400c22a
           path: craft-i18n
           persist-credentials: false
       - name: Install build libraries
@@ -77,7 +95,11 @@ jobs:
           if-no-files-found: error
 
   macos:
-    if: github.ref == 'refs/heads/main'
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository &&
+       github.head_ref == 'release/easypdf-0.1.6' && contains(github.event.pull_request.labels.*.name, 'full-ci') &&
+       (github.event.action == 'synchronize' || github.event.label.name == 'full-ci'))
     runs-on: macos-15-intel
     timeout-minutes: 180
     env:
@@ -90,7 +112,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: storytold/craft-i18n
-          ref: 575cfdef63227b14daf173b8cc87928bfdfa325e
+          ref: 866aff71dd63d8369eb100b9c432b5af1400c22a
           path: craft-i18n
           persist-credentials: false
       - name: Install Rust targets
@@ -109,7 +131,11 @@ jobs:
           if-no-files-found: error
 
   web-host:
-    if: github.ref == 'refs/heads/main'
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository &&
+       github.head_ref == 'release/easypdf-0.1.6' && contains(github.event.pull_request.labels.*.name, 'full-ci') &&
+       (github.event.action == 'synchronize' || github.event.label.name == 'full-ci'))
     runs-on: ubuntu-22.04
     timeout-minutes: 180
     env:
@@ -122,7 +148,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: storytold/craft-i18n
-          ref: 575cfdef63227b14daf173b8cc87928bfdfa325e
+          ref: 866aff71dd63d8369eb100b9c432b5af1400c22a
           path: craft-i18n
           persist-credentials: false
       - name: Install web toolchain
@@ -135,6 +161,13 @@ jobs:
         run: |
           cargo build --release --locked -p easypdf-cli
           (cd apps/easypdf-web && trunk build --release --public-url /editor/)
+          cargo xtask models dist/web/models
+          test -s dist/web/models/text-detection.onnx
+          test -s dist/web/models/text-recognition.onnx
+          test -s dist/web/easypdf-web-*_bg.wasm
+          test -s dist/web/easypdf-ocr-worker-*_bg.wasm
+          test -s dist/web/easypdf-ocr-worker-*_loader.js
+          grep -q 'name="easypdf-ocr-worker"' dist/web/index.html
       - name: Assemble authenticated web host
         shell: bash
         run: |
@@ -152,6 +185,8 @@ jobs:
           cp assets/easypdf/easyPDF-home-{1,2,3,4}.jpg dist/web-host/public/assets/home/
           cp -a dist/web/. dist/web-host/editor-dist/
           cp target/release/easypdf-cli dist/web-host/bin/
+          # CLI fallback on hosts without EASYPDF_MODELS.
+          cp -a dist/web/models dist/web-host/bin/models
           cp ATTRIBUTION.toml ATTRIBUTION.md NOTICE LICENSE-MIT LICENSE-APACHE assets/LICENSE-easyPDF-brand.txt dist/web-host/
           mkdir -p dist/web-host/font-licences
           cp assets/fonts/OFL-*.txt dist/web-host/font-licences/
@@ -160,6 +195,11 @@ jobs:
             cp "$ofl" "dist/web-host/font-licences/OFL-$family.txt"
           done
           (cd dist && zip -qr "release/easypdf-web-host-$version.zip" web-host)
+          archive="dist/release/easypdf-web-host-$version.zip"
+          unzip -tq "$archive"
+          for entry in editor-dist/easypdf-web-*_bg.wasm editor-dist/easypdf-ocr-worker-*_bg.wasm editor-dist/easypdf-ocr-worker-*_loader.js {editor-dist,bin}/models/text-{detection,recognition}.onnx; do
+            unzip -Z1 "$archive" "web-host/$entry" >/dev/null
+          done
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: easypdf-web-host
@@ -167,7 +207,7 @@ jobs:
           if-no-files-found: error
 
   draft:
-    if: github.ref == 'refs/heads/main'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     needs: [windows, linux, macos, web-host]
     runs-on: ubuntu-latest
     permissions:
