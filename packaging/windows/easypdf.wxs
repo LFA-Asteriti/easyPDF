@@ -14,8 +14,11 @@
     <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of easyPDF is already installed." />
     <!-- Run before file-in-use detection, in both full and silent installations.
          WM_CLOSE lets the app prompt for unsaved documents. Never kill it. -->
-    <util:CloseApplication Id="CloseEasyPdf" Target="easypdf.exe" CloseMessage="yes"
-        Timeout="60" RebootPrompt="no" Property="EasyPdfStillOpen" />
+    <Binary Id="EditorCloseHelper" SourceFile="$(var.BinDir)\installer-only\RequestEditorClose.exe" />
+    <CustomAction Id="RequestEditorClose" BinaryRef="EditorCloseHelper" ExeCommand="&quot;[#easyPDFExe]&quot;" Execute="immediate" Return="check" />
+    <!-- Detection only. Broadcasting WM_CLOSE would also close hidden windows. -->
+    <util:CloseApplication Id="CloseEasyPdf" Target="easypdf.exe" CloseMessage="no"
+        Timeout="1" RebootPrompt="no" Property="EasyPdfStillOpen" />
     <CustomAction Id="BlockOpenEasyPdf" Error="Save your work and close easyPDF before continuing setup." />
     <?if $(sys.BUILDARCH) = arm64 ?>
       <?define CloseArch=A64 ?>
@@ -25,6 +28,8 @@
       <?define CloseArch=X64 ?>
     <?endif?>
     <InstallExecuteSequence>
+      <Custom Action="RequestEditorClose" Before="Wix4CloseApplications_$(var.CloseArch)"
+          Condition='NOT (REMOVE~="ALL")' />
       <Custom Action="override Wix4CloseApplications_$(var.CloseArch)" Before="BlockOpenEasyPdf"
           Condition='NOT (REMOVE~="ALL")' />
       <Custom Action="BlockOpenEasyPdf" Before="InstallValidate"

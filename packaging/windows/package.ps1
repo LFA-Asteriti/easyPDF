@@ -134,6 +134,7 @@ foreach ($ofl in $fontNotices) {
 $Msi = Join-Path $Dist "easypdf-$Version-windows-$Arch.msi"
 $UtilExtension = 'WixToolset.Util.wixext/5.0.2'
 Invoke-Native 'WiX close-application support' { wix extension add $UtilExtension }
+& (Join-Path $PSScriptRoot 'build-close-action.ps1') -OutputPath (Join-Path $stage 'installer-only\RequestEditorClose.exe')
 Invoke-Native 'wix build' {
   wix build (Join-Path $PSScriptRoot 'easypdf.wxs') -arch $Arch -ext $UtilExtension `
     (Join-Path $PSScriptRoot 'installer-ui.wxs') `

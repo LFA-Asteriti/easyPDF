@@ -75,10 +75,17 @@ function Wait-EditorState([Diagnostics.Process]$App,[string]$Control,[bool]$Dirt
     do {
         if ($App.HasExited) { throw "Editor exited with $($App.ExitCode)" }
         if (Test-Path -LiteralPath $Control) {
-            $reply = & $cli ui --control $Control state 2>$null
+            $reply = & $cli ui --control $Control state 2>&1
             $reported = "CLI exit $LASTEXITCODE"
-            if (!$LASTEXITCODE) {
-                $json = $reply | ConvertFrom-Json
+            if ($LASTEXITCODE) {
+                # Never print the control file or raw diagnostic, which might contain credentials.
+                $detail = $reply -join ' '
+                if ($detail -match 'not being drawn|not drawn|covered') { $reported += ' (render timeout)' }
+                elseif ($detail -match 'refused|connect|10061') { $reported += ' (connection)' }
+                elseif ($detail -match 'timeout|timed out|deadline') { $reported += ' (timeout)' }
+                elseif ($detail -match 'permission|denied') { $reported += ' (permission)' }
+            } else {
+                $json = $reply | Where-Object { $_ -is [string] } | ConvertFrom-Json
                 $state = if ($json.result) { $json.result } else { $json }
                 $reported = "documents=$(@($state.documents).Count), active=$(@($state.documents | Where-Object active).Count), dirty=$(@($state.documents | Where-Object dirty).Count)"
                 if ($state.documents | Where-Object { $_.active -and $_.pages -eq 1 -and $_.dirty -eq $Dirty }) { return }

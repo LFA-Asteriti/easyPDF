@@ -42,13 +42,20 @@ function Assert-NoRow([string] $Sql, [string] $What) {
 # A user who cancels the unsaved-changes dialog must keep the running process.
 $close = Read-Row 'SELECT `Target`, `Attributes`, `Property`, `Timeout` FROM `Wix4CloseApplication` WHERE `CloseApplication` = ''CloseEasyPdf''' 4
 Assert-Equal $close[0] 'easypdf.exe' 'close target'
-Assert-Equal $close[1] '1' 'WM_CLOSE only, no termination or restart'
+Assert-Equal $close[1] '0' 'detect only, no broadcast or termination'
 Assert-Equal $close[2] 'EasyPdfStillOpen' 'guard property'
-Assert-Equal $close[3] '60000' 'grace interval (ms)'
+Assert-Equal $close[3] '1000' 'bounded detection timeout'
+$request = Read-Row 'SELECT `Type`, `Source`, `Target` FROM `CustomAction` WHERE `Action` = ''RequestEditorClose''' 3
+Assert-Equal $request[0] '2' 'checked immediate EXE'
+Assert-Equal $request[1] 'EditorCloseHelper' 'embedded helper'
+Assert-Equal $request[2] '"[#easyPDFExe]"' 'exact installed path'
+$ask = Read-Row 'SELECT `Condition`, `Sequence` FROM `InstallExecuteSequence` WHERE `Action` = ''RequestEditorClose''' 2
 $closeId = Read-Row 'SELECT `Action` FROM `CustomAction` WHERE `Target` = ''WixCloseApplications''' 1
 $send = Read-Row ('SELECT `Condition`, `Sequence` FROM `InstallExecuteSequence` WHERE `Action` = ''' + $closeId[0] + '''') 2
 $guard = Read-Row 'SELECT `Condition`, `Sequence` FROM `InstallExecuteSequence` WHERE `Action` = ''BlockOpenEasyPdf''' 2
 $validate = Read-Row 'SELECT `Sequence` FROM `InstallExecuteSequence` WHERE `Action` = ''InstallValidate''' 1
+Assert-Equal $ask[0] 'NOT (REMOVE~="ALL")' 'no close during uninstall'
+if ([int]$ask[1] -ge [int]$send[1]) { throw 'Request must precede detection.' }
 Assert-Equal $send[0] 'NOT (REMOVE~="ALL")' 'exclude uninstall'
 Assert-Equal $guard[0] 'EasyPdfStillOpen AND NOT (REMOVE~="ALL")' 'guard when still running'
 if ([int]$send[1] -ge [int]$guard[1] -or [int]$guard[1] -ge [int]$validate[0]) { throw 'Close and guard must precede InstallValidate.' }
