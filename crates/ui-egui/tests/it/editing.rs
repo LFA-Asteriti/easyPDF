@@ -709,7 +709,7 @@ fn keys_leave_the_document_under_a_dialog_alone() {
     h.run_steps(2);
     h.get_by_label("Rotate clockwise").click();
     h.run_steps(3);
-    assert!(h.execute("app.preferences"));
+    h.state_mut().open_preferences();
     h.run_steps(3);
     let shift = Modifiers::COMMAND | Modifiers::SHIFT;
     for (m, key) in [
@@ -2943,7 +2943,7 @@ fn the_security_notice_can_be_turned_off_for_good() {
     let mut h = open(Some(saved));
     assert!(h.query_by_label_contains("This document is secured").is_none(), "remembered across a restart");
     // Back on from Preferences.
-    assert!(h.execute("app.preferences"));
+    h.state_mut().open_preferences();
     h.run_steps(2);
     h.get_by_role_and_label(Role::CheckBox, "Show a notice when a document is secured").scroll_to_me();
     h.run_steps(4);

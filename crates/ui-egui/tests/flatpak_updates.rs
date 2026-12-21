@@ -1,4 +1,4 @@
-//! Release and source Flatpaks must allow release checks and host update helpers.
+//! Updates for the sandboxed build are managed by Flatpak, with no host helper.
 fn finish_args(manifest: &str) -> Vec<&str> {
     manifest
         .split("finish-args:")
@@ -20,8 +20,9 @@ fn flatpak_update_permissions() {
     let args = manifests.map(finish_args);
     assert_eq!(args[0], args[1], "source and release permissions must agree");
     for permissions in args {
-        for required in ["--share=network", "--talk-name=org.freedesktop.Flatpak"] {
-            assert!(permissions.contains(&required), "missing update permission: {required}");
+        for forbidden in ["--share=network", "--talk-name=org.freedesktop.Flatpak", "--filesystem=host"] {
+            assert!(!permissions.contains(&forbidden), "unexpected update permission: {forbidden}");
         }
+        assert!(permissions.contains(&"--socket=wayland"));
     }
 }

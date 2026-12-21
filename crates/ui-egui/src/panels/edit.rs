@@ -40,7 +40,10 @@ pub(super) fn edit_panel(app: &mut EasyPdfApp, ui: &mut egui::Ui, g: &'static To
         {
             crate::product::recommend_menu(ui, command, at);
         }
-        let drag = response.interact(egui::Sense::drag());
+        // A ListRow can return a composite response without a registered widget.
+        // Keep its click target and register drag separately on the same row.
+        let id = ui.make_persistent_id(("edit-row-drag", section, command));
+        let drag = ui.interact(response.rect, id, egui::Sense::drag());
         drag.dnd_set_drag_payload(EditTool(section, command));
         if let Some(from) = drag.dnd_release_payload::<EditTool>()
             && from.0 == section

@@ -661,7 +661,7 @@ fn always_use_my_default_zoom_and_page_layout_survives_a_restart() {
 #[test]
 fn preferences_turn_on_always_use_my_default_zoom_and_page_layout() {
     let mut h = harness(&[]);
-    assert!(h.execute("app.preferences"));
+    h.state_mut().open_preferences();
     h.run_steps(3);
     choose_in_documents_preferences(&mut h, "Always use my default zoom and page layout");
     assert!(h.state().always_default_view);
@@ -681,7 +681,7 @@ fn preferences_turn_on_always_use_my_default_zoom_and_page_layout_updates_open_d
     assert_ne!(h.state().views[0].fit(), easypdf_ui_egui::canvas::Fit::Width);
     assert!(!h.state().views[1].continuous());
     assert_ne!(h.state().views[1].fit(), easypdf_ui_egui::canvas::Fit::Width);
-    assert!(h.execute("app.preferences"));
+    h.state_mut().open_preferences();
     h.run_steps(3);
     choose_in_documents_preferences(&mut h, "Always use my default zoom and page layout");
     assert!(h.state().always_default_view);
@@ -696,7 +696,7 @@ fn preferences_toggle_continuous_scrolling_updates_active_document() {
     let mut h = harness(&[("default-continuous", "off"), ("continuous", "off")]);
     assert!(!h.state().view_defaults.continuous);
     assert!(!h.state().views[0].continuous());
-    assert!(h.execute("app.preferences"));
+    h.state_mut().open_preferences();
     h.run_steps(3);
     choose_in_documents_preferences(&mut h, "Continuous scrolling");
     assert!(h.state().view_defaults.continuous, "defaults are updated");
@@ -720,7 +720,7 @@ fn preferences_during_full_screen_updates_saved_normal_display_and_restores_on_e
     assert!(!h.state().views[0].continuous());
     assert_eq!(h.state().views[0].fit(), Fit::Page);
 
-    assert!(h.execute("app.preferences"));
+    h.state_mut().open_preferences();
     h.run_steps(3);
     choose_in_documents_preferences(&mut h, "Always use my default zoom and page layout");
     assert!(h.state().always_default_view);
@@ -758,7 +758,7 @@ fn preferences_toggle_continuous_during_full_screen_updates_saved_normal_display
     assert!(!h.state().views[0].continuous());
     assert_eq!(h.state().views[0].fit(), Fit::Page);
 
-    assert!(h.execute("app.preferences"));
+    h.state_mut().open_preferences();
     h.run_steps(3);
     choose_in_documents_preferences(&mut h, "Continuous scrolling");
 
@@ -788,7 +788,7 @@ fn preferences_with_always_default_view_on_toggling_continuous_preserves_custom_
     assert!(!h.state().views[0].continuous());
     assert_eq!(h.state().views[0].zoom(), 2.0);
 
-    assert!(h.execute("app.preferences"));
+    h.state_mut().open_preferences();
     h.run_steps(3);
     choose_in_documents_preferences(&mut h, "Continuous scrolling");
 
@@ -801,7 +801,7 @@ fn preferences_with_always_default_view_on_toggling_continuous_preserves_custom_
 #[test]
 fn preferences_set_the_default_zoom() {
     let mut h = harness(&[]);
-    assert!(h.execute("app.preferences"));
+    h.state_mut().open_preferences();
     h.run_steps(3);
     pick_in_documents_preferences(&mut h, "Default zoom", "Zoom to page level");
     assert!(h.execute("create.blank"));

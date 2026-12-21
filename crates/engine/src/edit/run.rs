@@ -551,6 +551,33 @@ fn invalidate_form_script_snapshot(cx: &mut EditCtx) {
     }
 }
 
+fn apply_covers(
+    doc: &mut easypdf_cos::Document,
+    front: Option<&super::CoverFile>,
+    back: Option<&super::CoverFile>,
+    cx: &mut EditCtx,
+) -> Result<(), EditError> {
+    if front.is_none() && back.is_none() {
+        return Err(EditError::Invalid("choose at least one front or back cover".into()));
+    }
+    let mut renamed_fields = Vec::new();
+    if let Some(front) = front {
+        let src = open_source(&front.name, &front.bytes)?;
+        let pages: Vec<usize> = (0..easypdf_organize::page_count(&src)?).collect();
+        let outcome = easypdf_organize::import_pages_with(doc, &src, &pages, 0, easypdf_organize::FieldConflicts::Rename)?;
+        renamed_fields.extend(outcome.renamed_fields);
+    }
+    if let Some(back) = back {
+        let src = open_source(&back.name, &back.bytes)?;
+        let pages: Vec<usize> = (0..easypdf_organize::page_count(&src)?).collect();
+        let at = easypdf_organize::page_count(doc)?;
+        let outcome = easypdf_organize::import_pages_with(doc, &src, &pages, at, easypdf_organize::FieldConflicts::Rename)?;
+        renamed_fields.extend(outcome.renamed_fields);
+    }
+    cx.renamed_fields = renamed_fields;
+    Ok(())
+}
+
 /// Perform an edit on a working copy (the caller discards it on error).
 pub(crate) fn run_edit(doc: &mut easypdf_cos::Document, edit: &Edit, cx: &mut EditCtx) -> Result<(), EditError> {
     match edit {
@@ -595,26 +622,7 @@ pub(crate) fn run_edit(doc: &mut easypdf_cos::Document, edit: &Edit, cx: &mut Ed
             cx.renamed_fields = outcome.renamed_fields;
             invalidate_form_script_snapshot(cx);
         }
-        Edit::ApplyCovers { front, back } => {
-            if front.is_none() && back.is_none() {
-                return Err(EditError::Invalid("choose at least one front or back cover".into()));
-            }
-            let mut renamed_fields = Vec::new();
-            if let Some(front) = front {
-                let src = open_source(&front.name, &front.bytes)?;
-                let pages: Vec<usize> = (0..easypdf_organize::page_count(&src)?).collect();
-                let outcome = easypdf_organize::import_pages_with(doc, &src, &pages, 0, easypdf_organize::FieldConflicts::Rename)?;
-                renamed_fields.extend(outcome.renamed_fields);
-            }
-            if let Some(back) = back {
-                let src = open_source(&back.name, &back.bytes)?;
-                let pages: Vec<usize> = (0..easypdf_organize::page_count(&src)?).collect();
-                let at = easypdf_organize::page_count(doc)?;
-                let outcome = easypdf_organize::import_pages_with(doc, &src, &pages, at, easypdf_organize::FieldConflicts::Rename)?;
-                renamed_fields.extend(outcome.renamed_fields);
-            }
-            cx.renamed_fields = renamed_fields;
-        }
+        Edit::ApplyCovers { front, back } => apply_covers(doc, front.as_ref(), back.as_ref(), cx)?,
         Edit::AddBookmark { parent, index, title, page, left, top } => {
             easypdf_organize::add_bookmark_at(doc, parent, *index, title, *page, *left, *top)?;
         }

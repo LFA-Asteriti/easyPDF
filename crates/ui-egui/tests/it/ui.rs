@@ -340,7 +340,7 @@ fn short_tools_dock_wheel_reaches_view_more_and_the_last_tool() {
     assert!(h.get_by_label("View more").rect().top() >= dock.bottom(), "the collapsed list starts below the fold");
     wheel_down_tools(&mut h, over, dock.height() * 2.0);
     assert!(dock.contains_rect(h.get_by_label("View more").rect()), "the wheel reaches View more in the short dock");
-    let collapsed_row = tool_row(&h, "Use a certificate").rect();
+    let collapsed_row = tool_row(&h, "Compress a PDF").rect();
     let collapsed_bar = tools_scrollbar(&h, dock).expect("a scrollbar for the collapsed list's overflow");
     assert!(collapsed_row.right() <= collapsed_bar.left(), "the collapsed row clears the scrollbar");
 
@@ -348,7 +348,7 @@ fn short_tools_dock_wheel_reaches_view_more_and_the_last_tool() {
     h.run_steps(4);
     assert!(h.state().all_tools_expanded);
     wheel_down_tools(&mut h, over, dock.height() * 2.0);
-    let last_tool = easypdf_engine::catalog::TOOL_GROUPS.last().unwrap().label;
+    let last_tool = easypdf_engine::catalog::TOOL_GROUPS.iter().rfind(|g| available_group(g)).unwrap().label;
     let last = tool_row(&h, last_tool).rect();
     assert!(dock.contains_rect(last) && dock.contains_rect(h.get_by_label("View less").rect()), "the wheel reaches the end of the expanded list");
     let expanded_bar = tools_scrollbar(&h, dock).expect("a scrollbar for the expanded list's overflow");
@@ -406,13 +406,18 @@ fn tall_tools_dock_keeps_even_margins_without_a_scrollbar() {
     assert_eq!(tool_row(&h, "Export a PDF").rect(), first_row, "expanding a fitting list leaves its first row in place");
 }
 
+fn available_group(g: &easypdf_engine::catalog::ToolGroup) -> bool {
+    use easypdf_engine::catalog::Availability::Planned;
+    !matches!(g.availability, Planned(_)) || g.sections.iter().flat_map(|s| s.items).any(|i| !matches!(i.availability, Planned(_)))
+}
+
 #[test]
 fn every_catalog_tool_is_listed_after_view_more() {
     let mut h = harness(|_| {});
     h.get_by_label("View more").click();
     h.run_steps(3);
     for g in easypdf_engine::catalog::TOOL_GROUPS {
-        assert!(h.query_all_by_label(g.label).count() >= 1, "tool {} missing from All tools", g.label);
+        assert_eq!(h.query_all_by_label(g.label).count() >= 1, available_group(g), "unexpected tool visibility for {}", g.label);
     }
 }
 
@@ -938,8 +943,8 @@ fn tabs_shrink_to_fit_then_arrows_step_through_them_and_open_stays_in_sight() {
         }
     });
     let open = h.get_by_label("Open…").rect();
-    let discord = h.get_by_label("Discord").rect();
-    assert!(open.right() <= discord.left(), "Open {open:?} must not run under Discord {discord:?}");
+    let settings = h.get_by_label("Preferences…").rect();
+    assert!(open.right() <= settings.left(), "Open {open:?} must not run under Preferences… {settings:?}");
     let mut previous_right = f32::MIN;
     for i in 0..5 {
         let tab = h.get_by_role_and_label(egui::accesskit::Role::Tab, &name(i)).rect();
@@ -947,22 +952,22 @@ fn tabs_shrink_to_fit_then_arrows_step_through_them_and_open_stays_in_sight() {
         assert!(tab.right() <= open.left() + 0.5, "every tab fits before Open: {i} at {tab:?}, Open at {open:?}");
         previous_right = tab.right();
     }
-    // Seven and twenty tabs: Open stays in sight left of Discord.
+    // Seven and twenty tabs: Open stays in sight left of Preferences….
     for i in 5..7 {
         let ctx_h = h.ctx.clone();
         h.state_mut().open_bytes(&ctx_h, &name(i), None, FIXTURE.to_vec()).unwrap();
     }
     h.run_steps(6);
-    let (open, discord) = (h.get_by_label("Open…").rect(), h.get_by_label("Discord").rect());
-    assert!(open.right() <= discord.left(), "Open {open:?} stays left of Discord {discord:?} with seven tabs");
+    let (open, settings) = (h.get_by_label("Open…").rect(), h.get_by_label("Preferences…").rect());
+    assert!(open.right() <= settings.left(), "Open {open:?} stays left of Preferences… {settings:?} with seven tabs");
     for i in 0..13 {
         let ctx_h = h.ctx.clone();
         h.state_mut().open_bytes(&ctx_h, &format!("more-{i:02}.pdf"), None, FIXTURE.to_vec()).unwrap();
     }
     h.run_steps(4);
     let open = h.get_by_label("Open…").rect();
-    let discord = h.get_by_label("Discord").rect();
-    assert!(open.left() > 0.0 && open.right() <= discord.left(), "Open {open:?} stays in sight left of Discord {discord:?}");
+    let settings = h.get_by_label("Preferences…").rect();
+    assert!(open.left() > 0.0 && open.right() <= settings.left(), "Open {open:?} stays in sight left of Preferences… {settings:?}");
 }
 
 #[test]

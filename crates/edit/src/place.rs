@@ -134,7 +134,7 @@ pub(crate) fn is_wrap_close(bytes: &[u8]) -> bool {
     }
     let legacy = rest.len() == bytes.len();
     loop {
-        if rest == WRAP_CLOSE || rest == LEGACY_WRAP_CLOSE || (legacy && rest == OLD_WRAP_CLOSE) {
+        if rest == WRAP_CLOSE || rest == LEGACY_WRAP_CLOSE || (legacy && (rest == OLD_WRAP_CLOSE || rest == b"Q %easyPDF\n")) {
             return true;
         }
         match rest.strip_prefix(b"\nQ".as_slice()) {

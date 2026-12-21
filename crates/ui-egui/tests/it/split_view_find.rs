@@ -62,7 +62,7 @@ fn find_and_close_act_on_the_second_pane() {
     assert!(h.state().views[0].find.is_none(), "and not in the other");
 
     let (kept, id) = (h.state().views[0].view_key(), h.state().views[0].id);
-    h.key_press_modifiers(Modifiers::COMMAND, Key::W);
+    h.key_press_modifiers(Modifiers { alt: true, ..Modifiers::COMMAND }, Key::W);
     h.run_steps(4);
     assert_eq!(h.state().views.len(), 1, "Close closes that pane's tab");
     assert_eq!(h.state().views[0].view_key(), kept, "and not the first pane's");

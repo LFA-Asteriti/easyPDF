@@ -29,6 +29,10 @@ APP_ID=it.twinba.easypdf
 SKIP_BUILD=0
 FORMATS="appimage deb rpm tar cli"
 ARCH_TAR_DIR=""
+IS_NIGHTLY=0
+if [[ "${EASYPDF_BUILD_CHANNEL:-}" == nightly-v1 || "$VERSION" == *-nightly* ]]; then
+  IS_NIGHTLY=1
+fi
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --skip-build) SKIP_BUILD=1; shift ;;

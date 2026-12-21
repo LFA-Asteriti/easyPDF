@@ -45,10 +45,10 @@ fn curve() -> Vec<u8> {
 }
 
 /// The profile's bytes.
-pub fn srgb() -> Vec<u8> {
+pub fn srgb(description: &str) -> Vec<u8> {
     // sRGB primaries, Bradford-adapted to the D50 profile connection space.
     let tags: Vec<(&[u8; 4], Vec<u8>)> = vec![
-        (b"desc", desc("sRGB (easyPDF)")),
+        (b"desc", desc(description)),
         (b"cprt", text("No copyright, use freely")),
         (b"wtpt", xyz(0.9642, 1.0, 0.8249)),
         (b"rXYZ", xyz(0.4361, 0.2225, 0.0139)),
@@ -112,7 +112,7 @@ pub fn srgb() -> Vec<u8> {
 mod tests {
     #[test]
     fn profile_is_well_formed() {
-        let p = super::srgb();
+        let p = super::super::srgb();
         assert_eq!(u32::from_be_bytes(p[0..4].try_into().unwrap()) as usize, p.len());
         assert_eq!(&p[36..40], b"acsp");
         assert_eq!(&p[12..20], b"mntrRGB ");

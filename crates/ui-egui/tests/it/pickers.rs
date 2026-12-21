@@ -863,7 +863,7 @@ fn a_late_startup_url_preserves_the_combine_files_tab() {
 #[test]
 fn a_late_startup_url_waits_for_an_existing_dialog_to_close() {
     let mut h = harness(&[3]);
-    assert!(h.execute("app.preferences"));
+    h.state_mut().open_preferences();
     h.steps(2);
     assert!(h.query_by_role_and_label(egui::accesskit::Role::Dialog, "Preferences").is_some(), "the dialog is open");
     h.deliver("late.pdf", fixture(1));

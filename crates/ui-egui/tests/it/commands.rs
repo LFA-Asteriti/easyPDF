@@ -580,7 +580,7 @@ fn a_dialog_over_the_open_palette_disables_its_rows() {
     h.event(egui::Event::Text("rotate pages clockwise".into()));
     h.run_steps(2);
     assert!(!row_disabled(&h), "the row is enabled with no dialog open");
-    assert!(h.execute("app.preferences"));
+    h.state_mut().open_preferences();
     h.run_steps(3);
     assert!(row_disabled(&h), "Preferences over the palette disables the row");
 }

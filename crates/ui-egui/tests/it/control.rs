@@ -948,6 +948,7 @@ fn japanese_controls_and_search_keep_command_ids() {
     assert_eq!(ok(&mut h, &c, "ui.state", json!({}))["mode"], "Convert");
 
     ok(&mut h, &c, "ui.command", json!({ "id": "app.preferences" }));
+    open_general_settings(&mut h);
     // The command sets the dialog; its content reaches the accessibility tree in the next pass.
     h.run_steps(2);
     let prefs = ok(&mut h, &c, "ui.inspect", json!({ "query": "表示言語" }));
@@ -984,6 +985,7 @@ fn german_preferences_and_search_keep_command_ids() {
     click_tab(&mut h, &c, "Konvertieren");
     assert_eq!(ok(&mut h, &c, "ui.state", json!({}))["mode"], "Convert");
     ok(&mut h, &c, "ui.command", json!({ "id": "app.preferences" }));
+    open_general_settings(&mut h);
     h.run_steps(2);
     let prefs = ok(&mut h, &c, "ui.inspect", json!({ "query": "Sprache der Oberfläche" }));
     assert!(prefs["count"].as_u64().unwrap() > 0, "{prefs}");
@@ -1021,6 +1023,7 @@ fn ukrainian_preferences_and_search_keep_command_ids() {
     let (mut h, c) = harness();
     ok(&mut h, &c, "ui.set", json!({ "key": "language", "value": "uk" }));
     ok(&mut h, &c, "ui.command", json!({ "id": "app.preferences" }));
+    open_general_settings(&mut h);
     h.run_steps(2);
     for label in ["Мова інтерфейсу", "Українська"] {
         let found = ok(&mut h, &c, "ui.inspect", json!({ "query": label }));
@@ -1086,6 +1089,7 @@ fn preferences_menu_and_shortcut_allow_switching_interface_languages() {
     h.get_by(menu_row(menu)).click();
     h.run_steps(2);
     h.get_by(menu_row(preferences)).click();
+    open_general_settings(&mut h);
     h.run_steps(2);
     let chinese: Vec<_> = easypdf_fonts::ui_chinese_fonts().iter().map(|face| face.name()).collect();
     let mut switches = vec![("日本語", "English", "en"), ("English", "Українська", "uk")];
@@ -1113,6 +1117,7 @@ fn preferences_menu_and_shortcut_allow_switching_interface_languages() {
     }
     ok(&mut h, &c, "ui.click", json!({ "label": "OK" }));
     ok(&mut h, &c, "ui.key", json!({ "key": ",", "modifiers": {"command": true} }));
+    open_general_settings(&mut h);
     let prefs = ok(&mut h, &c, "ui.inspect", json!({ "query": "表示言語" }));
     assert!(prefs["count"].as_u64().unwrap() > 0, "{prefs}");
     ok(&mut h, &c, "ui.click", json!({ "label": "OK" }));
@@ -2157,4 +2162,14 @@ fn format_text_size_field_keeps_room_for_its_value() {
     assert!(size.width() >= 64.0, "the size field is {} wide: {size:?}", size.width());
     let align = h.get_by_label_contains("Alignment").rect();
     assert!(align.max.x <= 330.0, "the alignment menu stays inside the pane: {align:?}");
+}
+
+// The account and organization page hosts the general settings entry point.
+fn open_general_settings(h: &mut Harness<'static, EasyPdfApp>) {
+    h.run_steps(3);
+    assert!(h.state().preferences_page);
+    let lang = easypdf_ui_egui::i18n::Lang::from_code(&h.state().language).unwrap();
+    let label = easypdf_ui_egui::i18n::tr(lang, "General settings");
+    h.get_by_label(label).click();
+    h.run_steps(3);
 }
