@@ -12,10 +12,19 @@ const LEASE: &str = "nightly-session.lock";
 const MAX_METADATA_BYTES: usize = 256;
 
 pub struct Session {
-    _lease: File,
+    lease: File,
     path: PathBuf,
     own_record: Vec<u8>,
     previous_unclean: bool,
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        // A fork can briefly retain the open file description even after we close
+        // our handle. Release ownership explicitly so a successor can start now.
+        // Leave the record untouched unless complete() already removed it.
+        let _ = self.lease.unlock();
+    }
 }
 
 fn regular_or_missing(path: &Path) -> io::Result<bool> {
@@ -104,7 +113,7 @@ impl Session {
         }))
         .map_err(io::Error::other)?;
         write_atomic_no_follow(&path, &own_record)?;
-        Ok(Some(Self { _lease: lease, path, own_record, previous_unclean }))
+        Ok(Some(Self { lease, path, own_record, previous_unclean }))
     }
 
     pub fn previous_unclean(&self) -> bool {

@@ -1318,7 +1318,11 @@ fn editor_session(
         let output = if fresh { editor.request_focus(FocusRequest::Take) } else { editor }.show_at(ui, editor_rect);
         (output, host.galley())
     };
-    ed.selection = Some(selection);
+    // The widget needs a caret even when formatting has cleared the selection.
+    // Keep the implicit end caret out of the panel until the user moves it.
+    if ed.selection.is_some() || !selection.is_empty() || selection.caret != len {
+        ed.selection = Some(selection);
+    }
     if ed.has_changes() {
         ParagraphText::new(origin, Arc::clone(&galley), text_color).show_at(ui, page_clip);
     }

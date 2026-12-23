@@ -204,6 +204,7 @@ pub(super) fn editor_job(
         // An OCR phrase is set in one size, as the engine redraws it: each word's own is a guess
         // from its box. Its words still keep their widths.
         let phrase = block.phrase_size();
+        let multiple_rows = block.rows.len() > 1;
         for (range, index) in block.edited_spans(text) {
             let Some(line) = lines.get(index) else { continue };
             let base = phrase.unwrap_or(line.size);
@@ -238,7 +239,10 @@ pub(super) fn editor_job(
             // The original box can include tab stops, tracking or a large TJ gap. It
             // determines hit testing, not the letter spacing of newly typed text.
             // OCR is different: its word boxes align the draft with the scanned image.
-            let spacing = if original_face && ed.font_resource.is_none() && (text == ed.original || phrase.is_some()) {
+            // An edit in a different row must not discard this run's PDF metrics.
+            // A row separator belongs to the draft, not to the PDF text operator.
+            let unchanged = multiple_rows && text.get(range.clone()).is_some_and(|run| run.trim_end_matches('\n') == line.text);
+            let spacing = if original_face && ed.font_resource.is_none() && (unchanged || text == ed.original || phrase.is_some()) {
                 let native_width = ctx.fonts_mut(|f| f.layout_no_wrap(line.text.clone(), font.clone(), Color32::BLACK).size().x);
                 let target_width = ((line.rect[2] - line.rect[0]) * look.size / base.max(0.01)) as f32 * scale;
                 (target_width - native_width) / line.text.chars().count().saturating_sub(1).max(1) as f32
@@ -285,7 +289,28 @@ pub(super) fn editor_galley(
     let mut job = editor_job(ctx, ed, faces, text, scale, width);
     let centered = job.halign == egui::Align::Center;
     job.halign = egui::Align::LEFT;
+    // Font substitution and rounding can put an unchanged source row just over
+    // the wrap boundary. Only reflow if an edited row actually needs the room.
+    let preserve_rows = ed.multiline
+        && text != ed.original
+        && ed.look == ed.look0
+        && ed.extras == ed.extras0
+        && ed.font_resource.is_none()
+        && !ed.family_chosen
+        && !ed.size_chosen;
+    if preserve_rows {
+        job.wrap.max_width = f32::INFINITY;
+    }
     let mut galley = ctx.fonts_mut(|fonts| fonts.layout_job(job));
+    if preserve_rows && galley.rect.width() > width {
+        let mut original = ed.original.split('\n');
+        let needs_wrap = text.split('\n').zip(&galley.rows).any(|(line, row)| original.next() != Some(line) && row.size.x > width);
+        if needs_wrap {
+            let mut wrapped = (*galley.job).clone();
+            wrapped.wrap.max_width = width;
+            galley = ctx.fonts_mut(|fonts| fonts.layout_job(wrapped));
+        }
+    }
     let Some((block, lines)) = &ed.source else { return galley };
     let sources: Vec<_> = block
         .rows
