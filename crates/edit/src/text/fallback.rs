@@ -208,16 +208,7 @@ pub fn strip_subset_tag(name: &str) -> &str {
 }
 
 pub(crate) fn source_family(base_font: &str) -> crate::added::Family {
-    let name = base_font.to_ascii_lowercase();
-    if ["courier", "mono", "consolas", "menlo", "monaco", "lucida console"].iter().any(|s| name.contains(s)) {
-        crate::added::Family::Courier
-    } else if !name.contains("sans")
-        && ["times", "serif", "roman", "mincho", "cambria", "georgia", "palatino", "garamond"].iter().any(|s| name.contains(s))
-    {
-        crate::added::Family::Times
-    } else {
-        crate::added::Family::Helvetica
-    }
+    crate::added::Family::from_pdf_name(base_font)
 }
 
 pub(crate) const MAX_TYPE3_GLYPHS: usize = 240;
@@ -680,13 +671,35 @@ pub(crate) fn source_program(doc: &Document, fonts: &Dict, name: &str) -> Option
     easypdf_fonts::embedding::validate(&bytes).is_ok().then_some(bytes)
 }
 
-/// Whether `text` has characters `line`'s font can't encode that its own program can draw.
+/// Whether missing characters may be supplied by a sibling subset or the full program.
 pub(super) fn source_program_completes(doc: &Document, fonts: &Dict, line: &TextLine, text: &str) -> bool {
     let Some(metrics) = fonts.get(line.font.as_bytes()).and_then(|f| doc.resolve(f).as_dict().cloned()).map(|f| Metrics::from_dict(doc, &f)) else {
         return false;
     };
     let missing: String = text.chars().filter(|c| !c.is_whitespace() && !source_encodes(&metrics, &c.to_string())).collect();
-    !missing.is_empty() && source_program(doc, fonts, &line.font).is_some_and(|bytes| easypdf_fonts::embedding::covers(&bytes, &missing))
+    if missing.is_empty() {
+        return false;
+    }
+    // A second subset can contain the missing letters even without a complete embedded program.
+    let key = easypdf_fonts::embedding::face_key(&line.base_font);
+    // A name match alone is insufficient. Identical aliases often point to the
+    // very same subset. Do not divert unrelated scripts from their own writer.
+    let mut budget = super::DecodeBudget::new(32 << 20, 0);
+    let sibling = !key.is_empty()
+        && fonts.iter().take(256).any(|(name, object)| {
+            if name == line.font.as_bytes() {
+                return false;
+            }
+            let Some(font) = doc.dict(object) else { return false };
+            if easypdf_fonts::embedding::face_key(&easypdf_fonts::pdf::base_font_name(doc, &font)) != key {
+                return false;
+            }
+            let other = Metrics::from_dict_within(doc, &font, &mut budget);
+            other.bold == line.bold
+                && other.italic == line.italic
+                && missing.chars().take(256).any(|ch| source_encodes(&other, ch.encode_utf8(&mut [0; 4])))
+        });
+    sibling || source_program(doc, fonts, &line.font).is_some_and(|bytes| easypdf_fonts::embedding::covers(&bytes, &missing))
 }
 
 /// A subset may contain all the letters but no space glyph: producers use another subset

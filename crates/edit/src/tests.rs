@@ -3195,6 +3195,40 @@ fn font_descriptor_style_is_exposed_even_with_a_neutral_name() {
 }
 
 #[test]
+fn typography_restores_the_actual_text_state_and_keeps_transformed_points() {
+    // The last lexical Tf is 36, but Q has restored 6 and the text matrix doubles it.
+    let mut doc = text_page("BT /F2 6 Tf ET q BT /F1 36 Tf ET Q BT 2 0 0 2 72 600 Tm (ab) Tj ET");
+    let before = text::text_lines(&doc, 0).unwrap();
+    assert_eq!(before[0].size, 12.0);
+    text::replace_line(&mut doc, 0, 0, "cc").unwrap();
+    let lines = text::text_lines(&reopen(&doc), 0).unwrap();
+    assert_eq!(lines[0].text, "cc");
+    assert_eq!(lines[0].size, 12.0);
+}
+
+#[test]
+fn typography_preserves_original_letters_and_uses_a_sibling_for_an_accent() {
+    let content = stream("", "q 1.5 0 0 1.5 0 0 cm BT /F1 1 Tf 9 0 0 9 72 400 Tm (ab) Tj ET Q");
+    let mut doc = build(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /Font << /F1 5 0 R /F2 6 0 R >> >> >>",
+        &content,
+        "<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+BookAntiqua /FirstChar 97 /LastChar 98 /Widths [520 500] /Encoding /WinAnsiEncoding >>",
+        "<< /Type /Font /Subtype /TrueType /BaseFont /GHIJKL+BookAntiqua /FirstChar 232 /LastChar 232 /Widths [500] /Encoding /WinAnsiEncoding >>",
+    ]);
+    let result = text::replace_block(&mut doc, 0, 0, "abè").unwrap();
+    assert_eq!(result.substituted, None);
+    let saved = reopen(&doc);
+    let lines = text::text_lines(&saved, 0).unwrap();
+    assert_eq!(lines.iter().map(|l| l.text.as_str()).collect::<String>(), "abè");
+    assert!(lines.iter().all(|l| l.base_font.ends_with("BookAntiqua") && (l.size - 13.5).abs() < 0.001), "{lines:?}");
+    let bytes = page_content_bytes(&saved, 0);
+    let content = String::from_utf8_lossy(&bytes);
+    assert!(content.contains("/F2 ") && !content.contains("PCEd"), "{content}");
+}
+
+#[test]
 fn mixed_font_runs_are_not_merged_into_one_source_style() {
     let doc = text_page("BT /F1 12 Tf 72 700 Td (Regular) Tj /F2 12 Tf 150 700 Td (Subset) Tj ET");
     let lines = text::text_lines(&doc, 0).unwrap();
@@ -3869,7 +3903,7 @@ fn missing_glyphs_substitute_helvetica_and_impossible_text_is_refused() {
 }
 
 /// #4280: two paragraphs in subsets without Ç or Ã, one regular and one bold. Each edit that adds
-/// an accent sets the paragraph in a standard font of its own weight. Editing the bold one must
+/// an accent uses a standard font of its own weight only for missing glyphs. Editing the bold one must
 /// not turn the regular one, set in its stand-in earlier, bold too, and the editor's frame for the
 /// bold one must not reach the regular one.
 #[test]
@@ -3902,8 +3936,13 @@ fn a_bold_stand_in_font_leaves_an_earlier_regular_one_alone() {
     let doc = reopen(&doc);
     let lines = text::text_lines(&doc, 0).unwrap();
     let font_of = |text: &str| lines.iter().find(|l| l.text == text).map(|l| l.base_font.clone());
-    assert_eq!(font_of("AÇÃO").as_deref(), Some("Times-Roman"), "{lines:?}");
-    assert_eq!(font_of("TENSÃO").as_deref(), Some("Times-Bold"), "{lines:?}");
+    assert_eq!(font_of("AÇÃO").as_deref(), Some("ABCDEF+Garamond"), "{lines:?}");
+    assert_eq!(font_of("TENSÃO").as_deref(), Some("ABCDEF+Garamond-Bold"), "{lines:?}");
+    let payload = page_content_bytes(&doc, 0);
+    let stream = String::from_utf8_lossy(&payload);
+    assert!(stream.contains("/PCEdTimesRoman 12 Tf") && stream.contains("/PCEdTimesBold 12 Tf"), "{stream}");
+    assert!(lines.iter().any(|l| l.text == "AÇÃO" && !l.bold && l.size == 12.0));
+    assert!(lines.iter().any(|l| l.text == "TENSÃO" && l.bold && l.size == 12.0));
 }
 
 /// #2517: one blank line at ordinary leading (2 × 1.2 × the font size) is a paragraph break.
@@ -8954,6 +8993,15 @@ fn group_moves_keep_split_stream_tokens_and_shared_form_resources() {
 
 #[test]
 fn justified_text_in_a_composite_font_fills_each_row_with_adjustments_after_its_spaces() {
+    check_composite_justification(false);
+}
+
+#[test]
+fn typography_justified_composite_source_with_a_missing_accent() {
+    check_composite_justification(true);
+}
+
+fn check_composite_justification(accent: bool) {
     // Two-byte codes, so word spacing (single-byte code 32 only) can't stretch the spaces.
     let hex = |s: &str| s.bytes().map(|b| format!("00{b:02x}")).collect::<String>();
     let src = format!(
@@ -8986,7 +9034,16 @@ fn justified_text_in_a_composite_font_fills_each_row_with_adjustments_after_its_
     doc.update_dict(p, |d| d.set(b"Resources".to_vec(), Object::Dict(resources))).unwrap();
     let before = text::text_blocks(&doc, 0).unwrap()[0].clone();
     let right = before.rect[2];
-    text::rewrite_block(&mut doc, 0, 0, None, &text::BlockStyle { align: Some(added::Align::Justify), ..Default::default() }).unwrap();
+    let changed = before.text.replace("One", "Onè");
+    text::rewrite_block(
+        &mut doc,
+        0,
+        0,
+        accent.then_some(changed.as_str()),
+        &text::BlockStyle { align: Some(added::Align::Justify), ..Default::default() },
+    )
+    .unwrap();
+    let doc = reopen(&doc);
     let lines = text::text_lines(&doc, 0).unwrap();
     assert!(lines.len() > 2, "{lines:?}");
     for l in &lines[..lines.len() - 1] {
@@ -8994,9 +9051,15 @@ fn justified_text_in_a_composite_font_fills_each_row_with_adjustments_after_its_
     }
     // The source font shows the text, with its spaces, and the text reads as before, rewrapped.
     let flat = |s: &str| s.replace('\n', " ");
-    assert_eq!(flat(&text::text_blocks(&doc, 0).unwrap()[0].editor_text), flat(&before.editor_text));
+    assert_eq!(flat(&text::text_blocks(&doc, 0).unwrap()[0].editor_text), if accent { flat(&changed) } else { flat(&before.editor_text) });
     let ops = easypdf_content::parse(&page_content_bytes(&doc, 0)).ops;
-    assert!(ops.iter().all(|o| !o.is("Tf") || o.operands.first().and_then(|n| n.as_name()) == Some(b"F1".as_slice())), "{ops:?}");
+    let used = ops.iter().filter(|op| op.is("Tf")).filter_map(|op| op.operands.first()?.as_name()).collect::<Vec<_>>();
+    assert!(used.contains(&b"F1".as_slice()));
+    if accent {
+        assert!(used.contains(&b"PCEdHelvetica".as_slice()), "{used:?}");
+    } else {
+        assert!(used.iter().all(|&name| name == b"F1"), "{used:?}");
+    }
     assert!(ops.iter().any(|o| o.is("TJ")), "{ops:?}");
     assert!(ops.iter().filter(|o| o.is("Tw")).all(|o| o.operands.first().and_then(|n| n.as_f64()) == Some(0.0)), "{ops:?}");
 }
@@ -9509,6 +9572,24 @@ fn mixed_region_page() -> Document {
     resources.set(b"Font".to_vec(), Object::Dict(fonts));
     doc.update_dict(page.obj, |d| d.set(b"Resources".to_vec(), Object::Dict(resources))).unwrap();
     doc
+}
+
+#[test]
+fn typography_replacing_a_whole_word_keeps_its_own_style_after_reopen() {
+    let mut doc = mixed_region_page();
+    let draft = "About\nPlain new text.\nItalic footer";
+    let block = &text::text_blocks(&doc, 0).unwrap()[1];
+    let lines = text::text_lines(&doc, 0).unwrap();
+    let at = draft.find("new").unwrap();
+    let (_, index) = block.edited_spans(draft).into_iter().find(|(range, _)| range.contains(&at)).unwrap();
+    assert_eq!(lines[index].base_font, "Courier-Bold");
+    text::replace_block(&mut doc, 0, 1, draft).unwrap();
+    let saved = reopen(&doc);
+    let lines = text::text_lines(&saved, 0).unwrap();
+    let changed = lines.iter().find(|line| line.text.contains("new")).unwrap();
+    assert_eq!(changed.base_font, "Courier-Bold");
+    assert_eq!(changed.size, 10.0);
+    assert_eq!(changed.color, [0.0, 0.2, 0.5]);
 }
 
 #[test]

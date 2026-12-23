@@ -946,17 +946,17 @@ fn number(t: &Tok) -> Option<u32> {
     }
 }
 
-/// The font's `/BaseFont` (a Type 3 font's descriptor `/FontName` when it has none), read without
-/// building its metrics, so it decodes no CMap.
+/// Prefer the resource name, then the descendant or descriptor if the producer omitted it.
 pub fn base_font_name(doc: &Document, font: &Dict) -> String {
-    font.name(b"BaseFont")
-        .map(|name| String::from_utf8_lossy(name).into_owned())
-        .or_else(|| {
-            (font.name(b"Subtype") == Some(b"Type3"))
-                .then(|| dict(doc, font.get(b"FontDescriptor")))
-                .flatten()
-                .and_then(|d| d.name(b"FontName").map(|name| String::from_utf8_lossy(name).into_owned()))
-        })
+    let name = |d: &Dict, field: &[u8]| d.name(field).filter(|n| !n.is_empty()).map(|n| String::from_utf8_lossy(n).into_owned());
+    if let Some(base) = name(font, b"BaseFont") {
+        return base;
+    }
+    let descendant = dict(doc, font.get(b"DescendantFonts").and_then(|o| doc.resolve(o).as_array().and_then(|a| a.first()).cloned()).as_ref());
+    descendant
+        .as_ref()
+        .and_then(|d| name(d, b"BaseFont"))
+        .or_else(|| dict(doc, descendant.as_ref().unwrap_or(font).get(b"FontDescriptor")).and_then(|d| name(&d, b"FontName")))
         .unwrap_or_default()
 }
 
@@ -1194,7 +1194,7 @@ impl Metrics {
                     }
                 }
             } else if m.widths.is_empty() {
-                let base = String::from_utf8_lossy(font.name(b"BaseFont").unwrap_or(b"")).into_owned();
+                let base = base_font_name(doc, font);
                 // The real face, bold and italic included: the published metrics differ by style,
                 // so Times-Bold is not Times-Roman and neither is Helvetica scaled.
                 let recognised = crate::Std14::recognise(&base);

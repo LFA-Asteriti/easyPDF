@@ -15,6 +15,44 @@ pub enum Family {
 }
 
 impl Family {
+    /// Nearest standard PDF family when the actual font cannot supply a glyph.
+    pub fn from_pdf_name(base: &str) -> Self {
+        let name = easypdf_fonts::embedding::face_key(base);
+        let has = |parts: &[&str]| parts.iter().any(|part| name.contains(part));
+        if has(&["courier", "mono", "consolas", "menlo", "monaco", "lucidaconsole", "typewriter", "fixedsys", "inconsolata"]) {
+            Self::Courier
+        } else if !has(&["sans", "gothic", "grotesk"])
+            && has(&[
+                "times",
+                "serif",
+                "roman",
+                "mincho",
+                "cambria",
+                "georgia",
+                "palatino",
+                "garamond",
+                "baskerville",
+                "bookantiqua",
+                "bookman",
+                "didot",
+                "bodoni",
+                "constantia",
+                "centuryschoolbook",
+                "merriweather",
+                "liberationserif",
+                "simsun",
+                "mingliu",
+                "明朝",
+                "宋体",
+                "宋體",
+            ])
+        {
+            Self::Times
+        } else {
+            Self::Helvetica
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Family::Helvetica => "Helvetica",

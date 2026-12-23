@@ -9,18 +9,12 @@ use super::{Arc, BTreeMap, LineEditor, Rect};
 pub(super) fn source_look(base_font: &str, size: f64, color: [f64; 3], detected_bold: bool, detected_italic: bool) -> easypdf_engine::AddedText {
     use easypdf_engine::FontFamily as F;
     let name = base_font.to_ascii_lowercase();
-    let family = if ["courier", "mono", "consolas", "menlo", "monaco", "lucida console"].iter().any(|s| name.contains(s)) {
-        F::Courier
-    } else if !name.contains("sans") && ["times", "serif", "roman", "cambria", "georgia", "palatino", "garamond"].iter().any(|s| name.contains(s)) {
-        F::Times
-    } else {
-        F::Helvetica
-    };
+    let family = F::from_pdf_name(base_font);
     easypdf_engine::AddedText {
         family,
         bold: detected_bold || ["bold", "black", "heavy", "semibold", "demi"].iter().any(|s| name.contains(s)),
         italic: detected_italic || ["italic", "oblique", "slanted"].iter().any(|s| name.contains(s)),
-        size: (size * 10.0).round() / 10.0,
+        size,
         color,
         ..Default::default()
     }
@@ -71,42 +65,118 @@ pub(crate) fn editor_fill(text: Color32) -> Color32 {
     if contrast(text, Color32::WHITE) >= contrast(text, DARK_EDITOR_FILL) { Color32::WHITE } else { DARK_EDITOR_FILL }
 }
 
-/// The faces of `page`'s embedded font programs that are ready to draw, by the page's font resource.
-/// One editor lays out every source run, so each run takes the face of its own resource. A face still
-/// being added (or one that cannot load) is left out, and its runs use the interface family for that
-/// pass. Bundled replacement selectors are menu choices, never source resource names, so they are
-/// never asked for.
-///
-/// The key carries the program's length: resource names such as `F1` repeat across documents.
-/// Word-created PDFs often split one face into several subsets: each face chains the page's other
-/// subsets of the same face, so a character one subset lacks takes a sibling's glyph before the
-/// interface family's.
-pub(crate) fn source_faces(cx: &impl FacesCx, doc: &easypdf_engine::Document, page: usize) -> BTreeMap<String, FontRef> {
+// Resource names and byte lengths repeat across documents. Never display a previous
+// document's glyphs in the new editor just because both producers used "F1".
+fn face_id(resource: &str, bytes: &[u8]) -> String {
+    use std::hash::{DefaultHasher, Hasher};
+    let mut hash = DefaultHasher::new();
+    hash.write(bytes);
+    format!("pdf-source-{resource}-{:016x}", hash.finish())
+}
+
+/// Only for preview. Keep the actual PDF resource for writing. Do not fetch fonts
+/// or silently embed a system font. An exact bundled face wins over a script hint.
+pub(super) fn preview_face(line: &easypdf_engine::TextLine) -> Option<&'static easypdf_fonts::EmbeddedFace> {
+    use easypdf_fonts as fonts;
+    let covers = |f: &&fonts::EmbeddedFace| {
+        let bold = f.style.contains("Bold");
+        bold == line.bold && fonts::embedding::covers(f.bytes, &line.text)
+    };
+    if let Some(face) = fonts::embedding::matching_faces(&line.base_font).into_iter().find(covers) {
+        return Some(face);
+    }
+    let serif = easypdf_engine::FontFamily::from_pdf_name(&line.base_font) == easypdf_engine::FontFamily::Times;
+    let script = line.text.chars().find_map(|ch| match ch {
+        '\u{0590}'..='\u{05ff}' => Some("Hebr"),
+        '\u{0600}'..='\u{06ff}' | '\u{0750}'..='\u{077f}' => Some("Arab"),
+        '\u{0900}'..='\u{097f}' => Some("Deva"),
+        '\u{0980}'..='\u{09ff}' => Some("Beng"),
+        '\u{0a00}'..='\u{0a7f}' => Some("Guru"),
+        '\u{0a80}'..='\u{0aff}' => Some("Gujr"),
+        '\u{0b00}'..='\u{0b7f}' => Some("Orya"),
+        '\u{0b80}'..='\u{0bff}' => Some("Taml"),
+        '\u{0c00}'..='\u{0c7f}' => Some("Telu"),
+        '\u{0c80}'..='\u{0cff}' => Some("Knda"),
+        '\u{0d00}'..='\u{0d7f}' => Some("Mlym"),
+        '\u{0e00}'..='\u{0e7f}' => Some("Thai"),
+        '\u{10a0}'..='\u{10ff}' => Some("Geor"),
+        '\u{3040}'..='\u{30ff}' => Some("Jpan"),
+        '\u{ac00}'..='\u{d7af}' => Some("Kore"),
+        _ => None,
+    });
+    if let Some(script) = script
+        && script != "Jpan"
+    {
+        return fonts::CRAFT_FONTS.iter().filter(|face| face.has_script(script)).find(covers);
+    }
+    let han = line.text.chars().any(|ch| matches!(ch, '\u{3400}'..='\u{9fff}'));
+    if han
+        && script.is_none()
+        && !serif
+        && let Some(face) = fonts::ui_chinese_fonts().into_iter().find(covers)
+    {
+        return Some(face);
+    }
+    if serif || han || script == Some("Jpan") {
+        return fonts::document_japanese_fonts_for_style(serif, line.bold)
+            .into_iter()
+            .filter(|face| !serif || face.family.contains("Mincho"))
+            .find(covers);
+    }
+    None
+}
+
+pub(super) struct EditorFace {
+    pub(super) font: FontRef,
+    pub(super) substitute: bool,
+}
+
+/// Embedded programs first, then sibling subsets, then a local preview face.
+pub(super) fn source_faces(cx: &impl FacesCx, doc: &easypdf_engine::Document, ed: &LineEditor) -> BTreeMap<String, EditorFace> {
+    let page = ed.page;
     let programs: Vec<_> = doc.text_editor_fonts(page).into_iter().filter(|font| !font.choice_only).collect();
     // Each program's face key, its resource and its document-face key.
-    let keys: Vec<(String, &str, String)> = programs
-        .iter()
-        .map(|p| (easypdf_fonts::embedding::face_key(&p.face), p.resource.as_str(), format!("pdf-source-{}-{}", p.resource, p.bytes.len())))
-        .collect();
+    let keys: Vec<(String, &str, String)> =
+        programs.iter().map(|p| (easypdf_fonts::embedding::face_key(&p.face), p.resource.as_str(), face_id(&p.resource, &p.bytes))).collect();
     let mut faces = BTreeMap::new();
     for (program, (face, resource, key)) in programs.iter().zip(&keys) {
-        let siblings: Vec<String> = keys.iter().filter(|(f, r, _)| f == face && r != resource).map(|(.., k)| k.clone()).collect();
+        let siblings: Vec<String> = keys.iter().filter(|(f, r, _)| !face.is_empty() && f == face && r != resource).map(|(.., k)| k.clone()).collect();
         // The load runs as a job: it takes the face already made, so the program's bytes are copied once, here.
         let state = cx.document_face(key, || {
             let face = FaceBytes::new(Arc::from(program.bytes.as_slice()), 0).chain(siblings);
             move || Some(face)
         });
         if let FaceState::Ready(face) = state {
-            faces.insert(program.resource.clone(), face);
+            faces.insert(program.resource.clone(), EditorFace { font: face, substitute: false });
+        }
+    }
+    if let Some((block, lines)) = &ed.source {
+        let mut visited = std::collections::BTreeSet::new();
+        for line in block.lines.iter().filter_map(|&i| lines.get(i)) {
+            if !visited.insert(&line.font) || faces.contains_key(&line.font) {
+                continue;
+            }
+            if let Some(face) = preview_face(line) {
+                let key = format!("pdf-preview-{}", face.name());
+                if let FaceState::Ready(font) = cx.document_face(&key, || move || Some(FaceBytes::new(Arc::from(face.bytes), 0))) {
+                    faces.insert(line.font.clone(), EditorFace { font, substitute: true });
+                }
+            }
         }
     }
     faces
 }
 
+#[cfg(test)]
+#[test]
+fn typography_cache_distinguishes_equal_length_programs() {
+    assert_ne!(face_id("F1", b"alpha"), face_id("F1", b"bravo"));
+}
+
 pub(super) fn editor_job(
     ctx: &egui::Context,
     ed: &LineEditor,
-    faces: &BTreeMap<String, FontRef>,
+    faces: &BTreeMap<String, EditorFace>,
     text: &str,
     scale: f32,
     width: f32,
@@ -151,20 +221,30 @@ pub(super) fn editor_job(
             if ed.look.color != ed.look0.color {
                 look.color = ed.look.color;
             }
-            if ed.look.size != ed.look0.size {
+            if ed.size_chosen || ed.look.size != ed.look0.size {
                 look.size = ed.look.size;
             }
             let mut font = editor_font(&look, (look.size as f32 * scale).clamp(1.0, 300.0));
             let original_face =
                 ed.look.family == ed.look0.family && !ed.family_chosen && ed.look.bold == ed.look0.bold && ed.look.italic == ed.look0.italic;
-            let source_face = faces.get(&line.font).filter(|_| original_face);
-            let embedded = source_face.is_some();
+            let source_face = match &ed.font_resource {
+                Some(resource) => faces.get(resource),
+                None => faces.get(&line.font).filter(|_| original_face),
+            };
+            let embedded = source_face.is_some_and(|face| !face.substitute);
             if let Some(face) = source_face {
-                font.family = face.family();
+                font.family = face.font.family();
             }
-            let native_width = ctx.fonts_mut(|f| f.layout_no_wrap(line.text.clone(), font.clone(), Color32::BLACK).size().x);
-            let target_width = ((line.rect[2] - line.rect[0]) * look.size / base.max(0.01)) as f32 * scale;
-            let spacing = if original_face { (target_width - native_width) / line.text.chars().count().saturating_sub(1).max(1) as f32 } else { 0.0 };
+            // The original box can include tab stops, tracking or a large TJ gap. It
+            // determines hit testing, not the letter spacing of newly typed text.
+            // OCR is different: its word boxes align the draft with the scanned image.
+            let spacing = if original_face && ed.font_resource.is_none() && (text == ed.original || phrase.is_some()) {
+                let native_width = ctx.fonts_mut(|f| f.layout_no_wrap(line.text.clone(), font.clone(), Color32::BLACK).size().x);
+                let target_width = ((line.rect[2] - line.rect[0]) * look.size / base.max(0.01)) as f32 * scale;
+                (target_width - native_width) / line.text.chars().count().saturating_sub(1).max(1) as f32
+            } else {
+                0.0
+            };
             job.append(
                 text.get(range).unwrap_or_default(),
                 0.0,
@@ -197,7 +277,7 @@ pub(super) fn editor_job(
 pub(super) fn editor_galley(
     ctx: &egui::Context,
     ed: &LineEditor,
-    faces: &BTreeMap<String, FontRef>,
+    faces: &BTreeMap<String, EditorFace>,
     text: &str,
     scale: f32,
     width: f32,

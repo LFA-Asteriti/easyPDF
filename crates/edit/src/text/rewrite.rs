@@ -70,6 +70,8 @@ pub(crate) fn replace_line_with_limit(doc: &mut Document, page: usize, line: usi
     // Typed in logical order; drawn left to right (right-to-left runs reversed).
     let shown = crate::bidi::to_visual(&indic_text);
     let reused = font.as_ref().filter(|m| source_encodes(m, &shown));
+    // q/Q and gs can restore or set a different font than the last lexical Tf.
+    let text_size = target.origin.state.font.as_ref().map_or(target.size / target.origin.k.max(1e-6), |(_, size)| *size);
     let mut substituted = None;
     let mut replacement: Vec<Op> = Vec::new();
     // ' and " also move to the next line (and " sets the spacing); keep that.
@@ -78,7 +80,7 @@ pub(crate) fn replace_line_with_limit(doc: &mut Document, page: usize, line: usi
         Some(metrics) => replacement.extend(source_show(
             metrics,
             &shown,
-            target.origin.state.font.as_ref().map_or(target.size, |(_, size)| *size),
+            text_size,
             source_space(doc, &fonts_res, metrics),
             target.origin.state.char_spacing,
             target.origin.state.word_spacing,
@@ -89,7 +91,7 @@ pub(crate) fn replace_line_with_limit(doc: &mut Document, page: usize, line: usi
                 let fallback = type3_font(doc, &mut fonts_res, &text, source_family(&target.base_font), target.bold, max_glyphs)?;
                 let runs = type3_encode(&fallback, &fallback_shown)
                     .ok_or_else(|| EditError::Invalid(format!("\"{text}\" can't be shown by the {} fallback", fallback.family)))?;
-                let size = font_size_before(&ops, first).unwrap_or(target.size);
+                let size = text_size;
                 let spacing = target.origin.state.char_spacing;
                 for run in runs {
                     replacement.push(Op::new("Tf", vec![Object::name(&run.name), easypdf_content::num(size)]));
@@ -127,7 +129,7 @@ pub(crate) fn replace_line_with_limit(doc: &mut Document, page: usize, line: usi
                     return Err(EditError::Invalid(format!("\"{text}\" has characters neither {} nor Helvetica can show", target.base_font)));
                 }
                 // The size in text space: the current Tf's size.
-                let size = font_size_before(&ops, first).unwrap_or(target.size);
+                let size = text_size;
                 let family = source_family(&target.base_font);
                 let base = family.base_font(target.bold, target.italic);
                 let substitute_name = format!("PCEd{}", base.replace('-', ""));
@@ -143,7 +145,7 @@ pub(crate) fn replace_line_with_limit(doc: &mut Document, page: usize, line: usi
                                     replacement.extend(source_show(
                                         m,
                                         &run,
-                                        target.origin.state.font.as_ref().map_or(target.size, |(_, size)| *size),
+                                        text_size,
                                         space,
                                         target.origin.state.char_spacing,
                                         target.origin.state.word_spacing,
@@ -185,7 +187,7 @@ pub(crate) fn replace_line_with_limit(doc: &mut Document, page: usize, line: usi
         // Either way the replacement starts in the line's own font: inside the sequence the font
         // in effect at the line's first operator can be the substitute's, which a replacement
         // the line's font shows by itself would otherwise inherit (review on #2955).
-        let size = font_size_before(&ops, first).unwrap_or(target.size);
+        let size = text_size;
         replacement.insert(0, Op::new("Tf", vec![Object::name(&target.font), easypdf_content::num(size)]));
         if !others_inside {
             // What goes is what the replacement stands in for: the marked-content delimiters
@@ -256,11 +258,6 @@ fn matching_emc(ops: &[Op], open: usize) -> Option<usize> {
         }
     }
     None
-}
-
-/// The size of the last `Tf` before operator `at`.
-fn font_size_before(ops: &[Op], at: usize) -> Option<f64> {
-    ops[..at].iter().rev().find(|o| o.is("Tf")).and_then(|o| o.num(1))
 }
 
 /// Operators of every line that is another drawing of one of `targets` (fake bold, an invisible
@@ -363,8 +360,10 @@ fn choose_rewrite_path(
     });
     let has_multiple_runs = block.rows.iter().any(|row| row.len() > 1)
         || members.iter().any(|line| line.font != first.font || line.size != first.size || line.color != first.color);
-    let source_requires_styled_path =
-        has_special_text || registered_face || text.is_some_and(|draft| source_program_completes(doc, fonts, first, draft)) || has_multiple_runs;
+    let source_requires_styled_path = has_special_text
+        || registered_face
+        || (style.align != Some(crate::added::Align::Justify) && text.is_some_and(|draft| source_program_completes(doc, fonts, first, draft)))
+        || has_multiple_runs;
     let explicit_styled_text = !style.ranges.is_empty() || style.resource.is_some();
     Ok(RewriteDispatch {
         upright,
@@ -561,6 +560,18 @@ impl Advance<'_> {
                 source_advance
                     + fallback.widths.iter().map(|(ch, width)| counts.get(ch).copied().unwrap_or(0) as f64 * width * self.size).sum::<f64>()
                     + fallback_count as f64 * self.char_spacing
+            }
+            (None, None) if !self.partial_advances.is_empty() => {
+                let face = self.family.std14(self.bold, self.italic);
+                s.chars()
+                    .map(|ch| {
+                        self.partial_advances
+                            .get(&ch)
+                            .copied()
+                            .flatten()
+                            .unwrap_or_else(|| face.text_width(ch.encode_utf8(&mut [0; 4]), self.size) + self.char_spacing)
+                    })
+                    .sum::<f64>()
             }
             (None, None) => self.family.std14(self.bold, self.italic).text_width(s, self.size) + extra,
         };
@@ -852,6 +863,11 @@ impl LineWriter<'_> {
         }
         // Each wrapped line in typing order; drawn left to right (right-to-left runs reversed).
         let visual = crate::bidi::to_visual(shown);
+        // Preserve one editable line across standard-font substitutions, just like replace_line.
+        let mixed_latin = self.partial_chars.is_some() && self.advance.type3.is_none();
+        if mixed_latin {
+            ops.push(Op::new("BMC", vec![Object::name("PCEdLine")]));
+        }
         // Partial reuse must reach show_piece: its missing spaces and glyphs belong to the fallback.
         if let Some(metrics) = self.source.filter(|m| self.partial_chars.is_none() && m.encode(" ").is_none()) {
             let indic_line = if metrics.visual_order { crate::indic::to_visual(&visual) } else { visual };
@@ -865,6 +881,9 @@ impl LineWriter<'_> {
                     ops.push(Op::new("TJ", vec![Object::Array(vec![n(-1000.0 * stretch / self.size)])]));
                 }
             }
+        }
+        if mixed_latin {
+            ops.push(Op::new("EMC", vec![]));
         }
         let tw = tw + stretch;
         // Underlined to the line's last word, over its stretched gaps.
@@ -1114,7 +1133,7 @@ pub(crate) fn rewrite_block_from(
     let mut source_advances: HashMap<char, Option<f64>> = source
         .metrics
         .as_ref()
-        .filter(|_| !reuse && upright && !hebrew && !visual_indic && style.family.is_none() && style.bold.is_none() && needs_type3(&flat))
+        .filter(|_| !reuse && upright && !hebrew && !visual_indic && style.family.is_none() && style.bold.is_none())
         .map(|m| {
             let mut advances = HashMap::new();
             for ch in flat.chars() {
@@ -1210,7 +1229,8 @@ pub(crate) fn rewrite_block_from(
     // drawn: the state at its BT (or where it was split).
     let after = if split { &emit.state } else { &emit.bt_state };
     // Word spacing reaches only single-byte code 32 (ISO 32000-1 §9.3.3); see `write_line`.
-    let word_spacing_reaches_spaces = match source_metrics {
+    let space_metrics = source.metrics.as_ref().filter(|_| reuse || (type3.is_none() && source_chars.contains(&' ')));
+    let word_spacing_reaches_spaces = match space_metrics {
         Some(m) => m.encode(" ").is_some_and(|b| m.codes(&b).iter().all(|(c, len)| m.is_space(*c, *len))),
         None => type3.is_none(),
     };

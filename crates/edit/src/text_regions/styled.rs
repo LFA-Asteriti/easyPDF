@@ -49,10 +49,15 @@ impl FontResolver<'_> {
         if self.metrics.get(&source.font).is_some_and(|metrics| source_encodes(metrics, text)) {
             return Ok(Some(source.font.clone()));
         }
-        if let Some((name, _)) = self.metrics.iter().find(|(_, metrics)| {
-            easypdf_fonts::embedding::face_key(&metrics.base_font) == easypdf_fonts::embedding::face_key(&source.base_font)
-                && source_encodes(metrics, text)
-        }) {
+        let key = easypdf_fonts::embedding::face_key(&source.base_font);
+        if !key.is_empty()
+            && let Some((name, _)) = self.metrics.iter().find(|(_, metrics)| {
+                metrics.bold == source.bold
+                    && metrics.italic == source.italic
+                    && easypdf_fonts::embedding::face_key(&metrics.base_font) == key
+                    && source_encodes(metrics, text)
+            })
+        {
             return Ok(Some(name.clone()));
         }
         if let Some(face) =

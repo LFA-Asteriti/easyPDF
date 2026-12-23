@@ -17,7 +17,9 @@ use craft_pdf::fonts::wire::{
 
 /// Compare PDF subset/PostScript names with the full face's family name.
 pub fn face_key(name: &str) -> String {
-    name.rsplit('+').next().unwrap_or(name).chars().filter(char::is_ascii_alphanumeric).flat_map(char::to_lowercase).collect()
+    let name =
+        name.split_once('+').filter(|(prefix, _)| prefix.len() == 6 && prefix.bytes().all(|c| c.is_ascii_uppercase())).map_or(name, |(_, face)| face);
+    name.chars().filter(|ch| ch.is_alphanumeric()).flat_map(char::to_lowercase).collect()
 }
 
 /// Full, approved faces of the source family. This never silently selects another family.

@@ -4,9 +4,9 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use super::layout::EditorFace;
 use craft::behavior::{Input, Sense};
 use craft::ui::contract::{Access, Common, Component, Cx, DisabledLook, MeasureCx, NoValue, Outcome, PaintUi, Role};
-use craft::ui::fonts::FontRef;
 use craft::ui::primitives::FacesCx;
 use craft::ui::style::{ComponentStyle, Metrics, StyleCx};
 use egui::{Color32, CornerRadius, Pos2, Rect, Response, Shape, Vec2, vec2};
@@ -24,7 +24,7 @@ pub struct ParagraphPaintStyle {
 
 /// The open paragraph laid out for this pass.
 struct Laid {
-    faces: BTreeMap<String, FontRef>,
+    faces: BTreeMap<String, EditorFace>,
     width: f32,
     overflow: bool,
     live: Rect,
@@ -34,7 +34,7 @@ struct Laid {
 pub(super) struct ParagraphCoverOutput {
     response: Response,
     /// The faces of the page's embedded font programs that are ready, by the page's font resource.
-    pub(super) faces: BTreeMap<String, FontRef>,
+    pub(super) faces: BTreeMap<String, EditorFace>,
     /// The layout width, in screen pixels.
     pub(super) width: f32,
     /// The changed text no longer fits the source box.
@@ -79,7 +79,7 @@ impl<'a> ParagraphCover<'a> {
     /// The paragraph laid out for the pass: by paint, which keeps it for finish, or by finish when no paint ran.
     fn lay_out(&self, cx: &impl FacesCx, ctx: &egui::Context) -> Laid {
         let (ed, scale) = (self.ed, self.scale);
-        let faces = source_faces(cx, self.doc, ed.page);
+        let faces = source_faces(cx, self.doc, ed);
         // The editor opens at the source size. Once text changes, show the real draft extent: single rows grow toward
         // the page edge, paragraphs rewrap at their source width, and the visible frame grows/shrinks vertically with
         // their rows. An OCR phrase (several stretched words on one scanned line) also grows rightwards.

@@ -19,7 +19,6 @@ use craft::pages::ui::{PageBody, PlacedPage};
 use craft::text::ui::editor::{CaretLine, EditKind, EditorEnd, HostLine, HostRun, TextEditor, TextEditorHost, TextSelection};
 use craft::ui::canvas_controls::SelectionOutline;
 use craft::ui::contract::{Bind, Props as _, Show as _};
-use craft::ui::fonts::FontRef;
 use craft::ui::runtime::focus::FocusRequest;
 use easypdf_engine::{Edit, ObjectKind, ObjectTarget};
 use easypdf_render::DocInfo;
@@ -384,7 +383,12 @@ impl LineEditor {
 
     /// Whether the paragraph with `text` in it differs from what was opened.
     fn changes_with(&self, text: &str) -> bool {
-        text != self.original || self.look != self.look0 || self.extras != self.extras0 || self.family_chosen || self.size_chosen
+        self.font_resource.is_some()
+            || text != self.original
+            || self.look != self.look0
+            || self.extras != self.extras0
+            || self.family_chosen
+            || self.size_chosen
     }
 
     /// Extra width permitted by the editor. Source containers now remain fixed.
@@ -506,7 +510,13 @@ impl LineEditor {
         };
 
         let spans = block.edited_spans(&self.text);
-        let matching_lines: Vec<&easypdf_engine::TextLine> = match self.selection.filter(|s| !s.is_empty()) {
+        let matching_lines: Vec<&easypdf_engine::TextLine> = match self.selection {
+            Some(selection) if selection.is_empty() => {
+                let at = selected_bytes(&self.text, &selection).start;
+                // At the end of the last run keep the preceding character's format.
+                let current = spans.iter().find(|(span, _)| span.contains(&at)).or_else(|| spans.last());
+                current.and_then(|(_, i)| lines.get(*i)).into_iter().collect()
+            }
             Some(selection) => {
                 let range = selected_bytes(&self.text, &selection);
                 spans.iter().filter(|(span, _)| span.start < range.end && span.end > range.start).filter_map(|(_, idx)| lines.get(*idx)).collect()
@@ -527,10 +537,9 @@ impl LineEditor {
             if let Some((_, face)) = sources.iter().find(|(_, face)| face.as_str() == name) {
                 return face.clone();
             }
-            let look = look_of_line(l);
-            let lower = name.to_ascii_lowercase();
-            if ["times", "serif", "roman", "courier", "helvetica", "arial"].iter().any(|s| lower.contains(s)) {
-                return look.family.label().to_string();
+            // Show the actual PostScript face, not the nearest replacement family.
+            if name == "Times-Roman" {
+                return easypdf_engine::FontFamily::Times.label().to_string();
             }
             if name.is_empty() { tl!("Keep source fonts").to_string() } else { name.to_string() }
         };
@@ -547,9 +556,9 @@ impl LineEditor {
             tl!("Mixed").to_string()
         };
 
-        let first_size = (first.size * 10.0).round() / 10.0;
-        let same_size = matching_lines.iter().skip(1).all(|l| ((l.size * 10.0).round() / 10.0 - first_size).abs() < 0.05);
-        let size = if same_size { Some(first_size) } else { None };
+        let first_size = block.phrase_size().unwrap_or(first.size);
+        let same_size = block.phrase_size().is_some() || matching_lines.iter().skip(1).all(|l| (l.size - first_size).abs() < 0.001);
+        let size = if self.size_chosen { Some(self.look.size) } else { same_size.then_some(first_size) };
 
         let first_look = look_of_line(first);
         let same_family = matching_lines.iter().skip(1).all(|l| look_of_line(l).family == first_look.family);
@@ -821,6 +830,12 @@ fn open_by_click(session: &mut PageSession, doc: &easypdf_engine::Document, page
     finished
 }
 
+/// Pixels per PDF user unit, independent of the paragraph's bounds, including on turned pages.
+fn text_scale(xf: &PageXform, page: &easypdf_render::PageInfo) -> f32 {
+    let width = if page.rotation % 180 == 90 { page.height } else { page.width };
+    (xf.zoom() * width / (page.crop[2] - page.crop[0]).abs().max(0.001)).max(0.01)
+}
+
 /// Open `block` on `page` in the inline editor. The box's geometry and source are read from the
 /// document's current inventory.
 fn open_editor(session: &mut PageSession, doc: &easypdf_engine::Document, page: usize, block: usize, geo: PageGeometry<'_>) {
@@ -834,8 +849,7 @@ fn open_editor(session: &mut PageSession, doc: &easypdf_engine::Document, page: 
     session.image_selection = None;
     let source_lines = doc.text_lines(page);
     let text = l.editor_text.clone();
-    // Screen pixels per point, from the box's width.
-    let scale = (b.width() - 4.0) / ((l.rect[2] - l.rect[0]).max(1.0) as f32);
+    let scale = text_scale(&xf, &doc.info.pages[page]);
     // How far the editor box may grow: a single-line paragraph's rewrite grows to the
     // page's right edge, a multi-line paragraph rewraps to its own width.
     let right = xf.rect.right().min(geo.viewport.right()) - 6.0;
@@ -855,7 +869,7 @@ fn open_editor(session: &mut PageSession, doc: &easypdf_engine::Document, page: 
         source: Some((l.clone(), source_lines)),
         overflow: false,
         max_width,
-        size: (l.size as f32 * scale).clamp(8.0, 72.0),
+        size: (l.size as f32 * scale).clamp(1.0, 300.0),
         focus: true,
         look: look.clone(),
         look0: look,
@@ -1065,7 +1079,7 @@ fn width_frame(
 struct ParagraphHost<'a> {
     ctx: &'a egui::Context,
     ed: &'a mut LineEditor,
-    faces: &'a BTreeMap<String, FontRef>,
+    faces: &'a BTreeMap<String, layout::EditorFace>,
     view: CanvasView,
     /// Screen pixels per page point.
     scale: f32,
@@ -1271,7 +1285,7 @@ fn editor_session(
     // while the format panel was open.
     ed.rect = xf.user_rect(info, ed.page, ed.source_rect);
     ed.max_width = ed.rect.width();
-    let scale = (ed.rect.width() / (ed.source_rect[2] - ed.source_rect[0]).abs().max(0.01)).max(0.01);
+    let scale = text_scale(&xf, info.pages.get(ed.page)?);
     ed.size = (ed.look.size as f32 * scale).clamp(1.0, 300.0);
     let text_color = color32(ed.look.color);
     // A one-row draft grows toward the page's right edge.
@@ -1549,6 +1563,71 @@ mod tests {
             history: TypingHistory::new(Typed::of(block.text.clone(), None, vec![None, None])),
         };
         (app, ed)
+    }
+
+    #[test]
+    fn typography_preview_keeps_italic_and_avoids_a_regular_face_for_bold() {
+        let (app, mut ed) = preview_app();
+        let doc = app.session.get(app.views[0].id).unwrap();
+        let block = doc.text_blocks(0).remove(0);
+        let mut lines = doc.text_lines(0);
+        let line = &mut lines[block.lines[0]];
+        line.base_font = "Times-Bold".into();
+        line.bold = true;
+        assert!(layout::preview_face(line).is_none_or(|f| f.style.contains("Bold")));
+        line.base_font = "Times-Italic".into();
+        line.bold = false;
+        line.italic = true;
+        let mut faces = BTreeMap::new();
+        faces.insert(line.font.clone(), layout::EditorFace { font: craft::ui::fonts::FontRef::proportional(), substitute: true });
+        ed.text = format!("{}x", block.editor_text);
+        ed.source = Some((block, lines));
+        let job = editor_job(&egui::Context::default(), &ed, &faces, &ed.text, 1.0, f32::INFINITY);
+        assert!(job.sections[0].format.italics);
+    }
+
+    #[test]
+    fn typography_page_zoom_and_rotation_do_not_depend_on_the_text_box() {
+        let page = easypdf_render::PageInfo { width: 800.0, height: 600.0, crop: [0.0, 0.0, 600.0, 800.0], rotation: 90, label: String::new() };
+        let xf = PageXform { rect: Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 1600.0)), rot: 90, pw: 800.0, ph: 600.0 };
+        assert_eq!(text_scale(&xf, &page), 2.0);
+    }
+
+    #[test]
+    fn typography_caret_and_preview_keep_the_source_run_in_a_large_box() {
+        let (app, mut ed) = preview_app();
+        let doc = app.session.get(app.views[0].id).unwrap();
+        let mut block = doc.text_blocks(0).remove(0);
+        let mut first = doc.text_lines(0).remove(block.lines[0]);
+        first.base_font = "ABCDEF+ArialMT".into();
+        first.text = "abc".into();
+        first.size = 17.0;
+        let mut second = first.clone();
+        second.base_font = "GHIJKL+BookAntiqua".into();
+        second.font = "F2".into();
+        second.text = "def".into();
+        second.size = 10.625;
+        second.rect[2] = second.rect[0] + 450.0;
+        block.editor_text = "abcdef".into();
+        block.lines = vec![0, 1];
+        block.rows = vec![vec![0, 1]];
+        block.spans = vec![(0..3, 0), (3..6, 1)];
+        ed.original = block.editor_text.clone();
+        ed.text = ed.original.clone();
+        ed.source = Some((block, vec![first, second]));
+        ed.selection = Some(TextSelection::caret_at(1));
+        assert_eq!(ed.selection_formatting(&[]).font_shown, "ArialMT");
+        ed.selection = Some(TextSelection::caret_at(5));
+        let fmt = ed.selection_formatting(&[]);
+        assert_eq!(fmt.font_shown, "BookAntiqua");
+        assert_eq!(fmt.family, Some(easypdf_engine::FontFamily::Times));
+        assert_eq!(fmt.size, Some(10.625));
+        assert_eq!(ed.style().size, None);
+        ed.text.push('g');
+        let job = editor_job(&egui::Context::default(), &ed, &BTreeMap::new(), &ed.text, 2.0, f32::INFINITY);
+        let format = &job.sections.last().unwrap().format;
+        assert_eq!(format.font_id.size, 21.25);
+        assert_eq!(format.extra_letter_spacing, 0.0);
     }
 
     #[test]
