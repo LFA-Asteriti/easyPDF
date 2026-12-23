@@ -14,6 +14,5 @@ workspace = true
 easypdf-cos = { workspace = true }
 easypdf-model = { workspace = true }
 easypdf-content = { workspace = true }
-easypdf-filters = { workspace = true }
 easypdf-fonts = { workspace = true }
 thiserror.workspace = true

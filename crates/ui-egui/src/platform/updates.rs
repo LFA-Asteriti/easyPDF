@@ -1,214 +1,133 @@
-//! Safe easyPDF update checks.
-//!
-//! Desktop builds look only at releases published in the official easyPDF repository. Because
-//! beta packages are currently unsigned, the app never replaces its own executable: it opens the
-//! exact package for the current platform and lets the operating system handle the installation.
+//! Help ▸ Check for updates and the check at start, through `craft_update`: the flow itself is its
+//! `Updater`; this module feeds it the app's unsaved-work facts and carries out what it asks for,
+//! and shows the outcome of a check in `UpdateCheckDialog` on the app's `DialogHost`.
 
+// PLAN: `craft::update` needs the `update` feature of the craft facade in crates/ui-egui/Cargo.toml (pdf-hub-w1, L-206).
 #[cfg(not(target_arch = "wasm32"))]
-use std::sync::Arc;
+use craft::ui::dialog::DialogResult;
 #[cfg(not(target_arch = "wasm32"))]
-use std::sync::mpsc::{Receiver, TryRecvError, channel};
-
+use craft::update::stack_dialogs::{CheckChoice, UpdateCheckDialog};
 #[cfg(not(target_arch = "wasm32"))]
-use craft_update::{Http, Platform, Release, check_for_update, pick_asset};
+use craft::update::updater::{Action, Status};
 
 use crate::EasyPdfApp;
 
 /// Where every easyPDF release is listed.
 pub const RELEASES_PAGE: &str = "https://github.com/LFA-Asteriti/easyPDF/releases";
 
-/// Stands in for the network in tests.
-#[cfg(not(target_arch = "wasm32"))]
-pub type UpdateSource = Arc<dyn Fn() -> Result<Option<Release>, String> + Send + Sync>;
-
-#[cfg(not(target_arch = "wasm32"))]
-type Checked = Result<Option<Release>, String>;
-
-#[cfg(not(target_arch = "wasm32"))]
-#[derive(Clone, Debug)]
-enum UpdateStatus {
-    Idle,
-    Checking,
-    UpToDate,
-    Available(Release),
-    Failed(String),
-}
-
-pub(crate) struct Updates {
-    /// The Updates dialog is showing.
-    pub(crate) open: bool,
-    #[cfg(not(target_arch = "wasm32"))]
-    startup_check: bool,
-    #[cfg(not(target_arch = "wasm32"))]
-    check_requested: bool,
-    #[cfg(not(target_arch = "wasm32"))]
-    requested: bool,
-    #[cfg(not(target_arch = "wasm32"))]
-    source: Option<UpdateSource>,
-    #[cfg(not(target_arch = "wasm32"))]
-    receiver: Option<Receiver<Checked>>,
-    #[cfg(not(target_arch = "wasm32"))]
-    status: UpdateStatus,
-}
-
-impl Default for Updates {
-    fn default() -> Self {
-        Self {
-            open: false,
-            #[cfg(not(target_arch = "wasm32"))]
-            startup_check: false,
-            #[cfg(not(target_arch = "wasm32"))]
-            check_requested: false,
-            #[cfg(not(target_arch = "wasm32"))]
-            requested: false,
-            #[cfg(not(target_arch = "wasm32"))]
-            source: None,
-            #[cfg(not(target_arch = "wasm32"))]
-            receiver: None,
-            #[cfg(not(target_arch = "wasm32"))]
-            status: UpdateStatus::Idle,
-        }
-    }
-}
-
 impl EasyPdfApp {
-    /// Enables the single check performed after the first desktop frame.
+    /// Whether the app asks for a newer release on its first frame (off until the desktop app turns it on).
     #[cfg(not(target_arch = "wasm32"))]
     pub fn set_startup_update_check(&mut self, on: bool) {
-        self.updates.startup_check = on;
+        self.startup_check = on;
     }
 
-    /// Replaces the network with `source` (tests).
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn set_update_source(&mut self, source: UpdateSource) {
-        self.updates.source = Some(source);
-    }
-
-    /// Checks the official release channel and shows the outcome.
+    /// Help ▸ Check for updates: ask for the latest release. The result dialog opens while the
+    /// updater's status is not idle ([`Self::update_logic`]).
     pub fn check_for_updates(&mut self) {
         #[cfg(not(target_arch = "wasm32"))]
-        {
-            self.updates.open = true;
-            self.updates.check_requested = true;
-        }
+        self.updater.check_now();
         #[cfg(target_arch = "wasm32")]
         self.open_url(RELEASES_PAGE);
     }
 
-    /// Starts checks and picks up their answers (each frame).
-    pub(crate) fn poll_updates(&mut self) {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let Some(ctx) = self.ctx.clone() else { return };
-            let startup = std::mem::take(&mut self.updates.startup_check) && self.update_check_at_start;
-            let requested = std::mem::take(&mut self.updates.check_requested);
-            if self.updates.receiver.is_none() && (startup || requested) {
-                self.updates.requested = requested;
-                self.updates.status = UpdateStatus::Checking;
-                let source = self.updates.source.clone().unwrap_or_else(default_source);
-                let (sender, receiver) = channel();
-                self.updates.receiver = Some(receiver);
-                let repaint = ctx.clone();
-                std::thread::spawn(move || {
-                    let _ = sender.send(source());
-                    repaint.request_repaint();
-                });
-            }
+    /// One frame of the update flow, before the dialog host runs: starts the checks, drives the
+    /// startup prompt, shows the result of a check and carries out what they ask for.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn update_logic(&mut self, ctx: &egui::Context) {
+        self.updater.tick(ctx);
+        // Settled on the first frame: a preference turned on later waits for the next start.
+        if std::mem::take(&mut self.startup_check) && self.update_check_at_start {
+            self.updater.check_at_start();
+        }
+        // Answer any closed check-result dialog before `show_update_check`, so dismissing or
+        // restarting does not immediately reopen the dialog while `status` is still non-idle.
+        let dirty: Vec<usize> = (0..self.views.len()).filter(|&i| self.has_unsaved_work(i)).collect();
+        self.answer_update_check(ctx, dirty.is_empty());
+        self.show_update_check(ctx);
 
-            let received = self.updates.receiver.as_ref().and_then(|receiver| match receiver.try_recv() {
-                Ok(answer) => Some(answer),
-                Err(TryRecvError::Disconnected) => Some(Err("The update check stopped unexpectedly.".to_string())),
-                Err(TryRecvError::Empty) => None,
-            });
-            if let Some(answer) = received {
-                self.updates.receiver = None;
-                self.updates.status = match answer {
-                    Ok(Some(release)) => UpdateStatus::Available(release),
-                    Ok(None) => UpdateStatus::UpToDate,
-                    Err(error) => UpdateStatus::Failed(error),
-                };
-                if self.updates.requested || matches!(self.updates.status, UpdateStatus::Available(_)) {
-                    self.updates.open = true;
-                }
-                self.updates.requested = false;
+        // The restart helper is scheduled before the app closes, so no update starts over unsaved work.
+        let can_save = dirty.iter().all(|&i| self.saves_in_place(i));
+        match self.updater.run_with_save(&mut self.dialogs, dirty.is_empty(), can_save) {
+            Action::OpenUrl(url) => self.open_url(&url),
+            Action::Close => {
+                self.request_quit(ctx);
+            }
+            // `None`, and any later action this app doesn't know: nothing to do this frame.
+            _ => {}
+        }
+        if self.updater.take_save_request() {
+            let mut saved = true;
+            for &i in &dirty {
+                saved &= self.save_view(ctx, i, crate::editing::SaveTarget::InPlace);
+            }
+            if !saved {
+                // The save path has told the user why.
+                self.updater.save_stopped(None);
             }
         }
     }
-}
 
-#[cfg(not(target_arch = "wasm32"))]
-fn default_source() -> UpdateSource {
-    Arc::new(|| {
-        let http = Http::new(&format!("easyPDF/{}", env!("CARGO_PKG_VERSION")))?;
-        check_for_update(&crate::UPDATE_APP, &http, env!("CARGO_PKG_VERSION"))
-    })
-}
+    /// Without an updater the web build has nothing to run.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn update_logic(&mut self, _ctx: &egui::Context) {}
 
-#[cfg(not(target_arch = "wasm32"))]
-fn download_url(release: &Release) -> String {
-    Platform::current()
-        .and_then(|platform| pick_asset(release, &["easypdf"], platform, platform.default_kinds()).map(|(asset, _)| asset.url.clone()))
-        .unwrap_or_else(|| release.html_url.clone())
-}
-
-/// Updates dialog. Web deployments are updated by their server and do not show it.
-pub(crate) fn dialog(app: &mut EasyPdfApp, ctx: &egui::Context) {
+    /// Whether tab `index` saves in place without a question: it has a path that is no mail
+    /// temporary copy and none read back from a recovery sidecar.
     #[cfg(not(target_arch = "wasm32"))]
-    {
-        if !app.updates.open {
+    fn saves_in_place(&self, index: usize) -> bool {
+        let Some(view) = self.views.get(index) else { return false };
+        let path = self.session.get(view.id).and_then(|d| d.path.as_deref());
+        path.is_some_and(|p| !craft::dialogs::save::is_mail_temp_copy(std::path::Path::new(p))) && !self.recovered_paths.contains(&view.id)
+    }
+
+    /// Keeps the check-result dialog on the host while the updater has something to report, and
+    /// feeds it.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn show_update_check(&mut self, ctx: &egui::Context) {
+        if matches!(self.updater.status(), Status::Idle) {
+            if self.dialogs.is_open::<UpdateCheckDialog>() {
+                self.dialogs.cancel::<UpdateCheckDialog>(ctx);
+                let _ = self.dialogs.take::<UpdateCheckDialog>();
+            }
             return;
         }
-        let status = app.updates.status.clone();
-        let mut open = app.updates.open;
-        let mut close_clicked = false;
-        let mut check_again = false;
-        let mut url = None;
-        egui::Window::new(tl!("Updates")).open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
-            ui.label(format!("{}: {}", tl!("Version"), env!("CARGO_PKG_VERSION")));
-            ui.add_space(8.0);
-            match status {
-                UpdateStatus::Idle | UpdateStatus::Checking => {
-                    ui.horizontal(|ui| {
-                        ui.spinner();
-                        ui.label(tl!("Checking for updates…"));
-                    });
-                }
-                UpdateStatus::UpToDate => {
-                    ui.label(tl!("easyPDF is up to date."));
-                }
-                UpdateStatus::Available(ref release) => {
-                    ui.label(tl!("An easyPDF update is available."));
-                    ui.strong(format!("easyPDF {}", release.version_label()));
-                    ui.label(tl!("Download the package and run it to update easyPDF."));
-                    ui.add_space(8.0);
-                    if ui.button(tl!("Download update")).clicked() {
-                        url = Some(download_url(release));
-                    }
-                }
-                UpdateStatus::Failed(ref error) => {
-                    ui.label(tl!("The update check failed."));
-                    ui.label(error);
-                    ui.add_space(8.0);
-                    if ui.button(tl!("Try again")).clicked() {
-                        check_again = true;
-                    }
-                }
-            }
-            ui.add_space(8.0);
-            if ui.button(tl!("Close")).clicked() {
-                close_clicked = true;
-            }
-        });
-        app.updates.open = open && !close_clicked;
-        if check_again {
-            app.updates.check_requested = true;
-            app.updates.requested = true;
-            app.updates.status = UpdateStatus::Checking;
+        if !self.dialogs.is_open::<UpdateCheckDialog>() {
+            self.dialogs.open(UpdateCheckDialog::new(env!("CARGO_PKG_VERSION")));
         }
-        if let Some(url) = url {
-            app.open_url(&url);
+        let (status, installing, message) = (self.updater.status().clone(), self.updater.is_installing(), self.updater.status_message());
+        if let Some(dialog) = self.dialogs.get_mut::<UpdateCheckDialog>() {
+            dialog.set_status(status);
+            dialog.set_installing(installing);
+            dialog.set_message(message);
         }
     }
-    #[cfg(target_arch = "wasm32")]
-    let _ = (app, ctx);
+
+    /// Carries out the answer to the check-result dialog. With unsaved changes Restart to Update
+    /// dismisses the result and asks about them through the quit path; Cancel there leaves the
+    /// update ready.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn answer_update_check(&mut self, ctx: &egui::Context, clean: bool) {
+        let choice = match self.dialogs.take::<UpdateCheckDialog>() {
+            Some(DialogResult::Ok(choice)) => choice,
+            // The dialog host sends Cancel when it closes a dialog from outside (for example,
+            // Escape). Consume it as Close so the last non-idle status doesn't reopen it.
+            Some(DialogResult::Cancel) => CheckChoice::Close,
+            _ => return,
+        };
+        match choice {
+            CheckChoice::Close => self.updater.dismiss_status(),
+            CheckChoice::CheckNow | CheckChoice::CheckAgain => self.updater.check_now(),
+            CheckChoice::Update => {
+                self.updater.request_install(clean);
+            }
+            CheckChoice::Download => self.open_url(RELEASES_PAGE),
+            CheckChoice::RestartToUpdate if clean => self.updater.restart_to_update(),
+            CheckChoice::RestartToUpdate => {
+                self.updater.dismiss_status();
+                self.request_quit(ctx);
+            }
+            _ => {}
+        }
+    }
 }

@@ -1,5 +1,27 @@
 # Windows renderer startup errors and the OpenGL fallback
 
+## If the window freezes at startup
+
+Keep the frozen window open. In File Explorer, paste `%APPDATA%\easyPDF\data\logs` into the address bar. For a portable copy, open `easyPDFData\logs` beside `easypdf.exe`. The current log is `easypdf.log`. Copy it before starting easyPDF again. You can read it while the window is frozen.
+
+From 0.23.1 onward, each `easypdf::startup` line records a stage and the elapsed milliseconds. The renderer lines identify the GPU and graphics backend. To extract those lines from the installed app, run this in PowerShell:
+
+```powershell
+Get-Content "$env:APPDATA\easyPDF\data\logs\easypdf.log" |
+    Select-String 'easypdf::startup|drawing on |renderer:|the GPU renderer'
+```
+
+Include the last launch's matching lines, easyPDF version, Windows version from `winver`, and whether you launched the Home screen or opened a PDF. The first UI pass means the application prepared the frame. It can still stall while the driver presents it. Review the excerpt before sharing it.
+
+For a comparison, close easyPDF, open PowerShell in the folder containing `easypdf.exe`, and run:
+
+```powershell
+$env:EASYPDF_RENDERER = 'gl'
+.\easypdf.exe
+```
+
+Closing this PowerShell window clears the override. Report whether the same operation works with OpenGL.
+
 ## Reproduced failure
 
 On one Windows 11 Pro build 26200 host, the official easyPDF 0.6.0 x86 installation and

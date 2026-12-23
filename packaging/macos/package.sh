@@ -122,6 +122,7 @@ cp "$ROOT/assets/app-icon/easypdf.icns" "$APP/Contents/Resources/easyPDF.icns"
 cp "$ROOT/NOTICE" "$APP/Contents/Resources/NOTICE"
 # The in-app About dialog provides support and documentation links.
 copy_font_licences "$APP/Contents/Resources"
+copy_docs "$APP/Contents/Resources"
 # OCR models: the app finds them at Contents/MacOS/../Resources/models. Before signing, so the
 # bundle's seal covers them.
 stage_models "$APP/Contents/Resources/models"

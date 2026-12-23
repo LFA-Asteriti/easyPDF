@@ -6,6 +6,10 @@
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
+use craft::behavior::EditPolicy;
+use craft::ui::choice::{Checkbox, Radio, RadioGroup};
+use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
+use craft::ui::pickers::Select;
 use serde::{Deserialize, Serialize};
 
 use crate::EasyPdfApp;
@@ -534,7 +538,7 @@ impl EasyPdfApp {
     pub(crate) fn open_ai(&mut self, task: AiTask) {
         self.connected.ai_task = task;
         self.connected.ai_result.clear();
-        self.dialog = Some(crate::Dialog::Ai);
+        self.product_dialog = Some(crate::product::Dialog::Ai);
     }
 
     pub(crate) fn run_ai(&mut self) {
@@ -727,13 +731,13 @@ pub(crate) fn sharing_modal(ctx: &egui::Context, app: &mut EasyPdfApp) {
     };
     let mut close = false;
     let mut share = false;
-    let modal = crate::widgets::show_modal(ctx, "share-document", |ui| {
+    let modal = crate::product::widgets::show_modal(ctx, "share-document", |ui| {
         ui.set_width(520.0);
-        ui.label(egui::RichText::new(tl!("Share document")).font(crate::theme::semibold(18.0)));
+        ui.label(egui::RichText::new(tl!("Share document")).font(crate::product::theme::semibold(18.0)));
         ui.label(
             egui::RichText::new(tl!("A protected snapshot including current unsaved changes will be shared."))
                 .small()
-                .color(crate::theme::Tokens::get(ui.ctx()).text_muted),
+                .color(crate::product::theme::Tokens::get(ui.ctx()).text_muted),
         );
         ui.add_space(10.0);
         if snapshot.share_users.is_empty() {
@@ -742,7 +746,7 @@ pub(crate) fn sharing_modal(ctx: &egui::Context, app: &mut EasyPdfApp) {
             egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
                 for member in &snapshot.share_users {
                     let mut selected = app.connected.share_recipient_ids.contains(&member.id);
-                    if ui.add(crate::widgets::checkbox(&mut selected, &member.display_name)).changed() {
+                    if Checkbox::new(Bind::bound(&mut selected)).label(member.display_name.clone()).show(ui).value().is_some() {
                         if selected {
                             app.connected.share_recipient_ids.insert(member.id);
                         } else {
@@ -756,14 +760,14 @@ pub(crate) fn sharing_modal(ctx: &egui::Context, app: &mut EasyPdfApp) {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui
                 .add_enabled_ui(!app.connected.busy && !app.connected.share_recipient_ids.is_empty(), |ui| {
-                    crate::widgets::pill_button(ui, tl!("Share"), true)
+                    crate::product::widgets::pill_button(ui, tl!("Share"), true)
                 })
                 .inner
                 .clicked()
             {
                 share = true;
             }
-            if crate::widgets::pill_button(ui, tl!("Cancel"), false).clicked() {
+            if crate::product::widgets::pill_button(ui, tl!("Cancel"), false).clicked() {
                 close = true;
             }
         });
@@ -776,14 +780,14 @@ pub(crate) fn sharing_modal(ctx: &egui::Context, app: &mut EasyPdfApp) {
     }
 }
 
-pub(crate) fn connected_page_body(ui: &mut egui::Ui, app: &mut EasyPdfApp, page: ConnectedPage, t: &crate::theme::Tokens) -> bool {
+pub(crate) fn connected_page_body(ui: &mut egui::Ui, app: &mut EasyPdfApp, page: ConnectedPage, t: &crate::product::theme::Tokens) -> bool {
     let Some(snapshot) = app.connected.snapshot.clone() else {
         if cfg!(target_arch = "wasm32") {
             ui.label(tl!("The Web editor uses the account already signed in to this site."));
         } else {
             ui.label(tl!("Connect the desktop app to your easyPDF Web installation."));
         }
-        return crate::widgets::pill_button(ui, tl!("Close"), false).clicked();
+        return crate::product::widgets::pill_button(ui, tl!("Close"), false).clicked();
     };
     let mut action = None;
     let mut close = false;
@@ -792,12 +796,12 @@ pub(crate) fn connected_page_body(ui: &mut egui::Ui, app: &mut EasyPdfApp, page:
             ConnectedPage::Notifications => tl!("Notifications"),
             ConnectedPage::SharedDocuments => tl!("Shared documents"),
         };
-        ui.label(egui::RichText::new(title).font(crate::theme::semibold(24.0)));
+        ui.label(egui::RichText::new(title).font(crate::product::theme::semibold(24.0)));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if crate::widgets::pill_button(ui, tl!("Close"), false).clicked() {
+            if crate::product::widgets::pill_button(ui, tl!("Close"), false).clicked() {
                 close = true;
             }
-            if ui.add_enabled_ui(!app.connected.busy, |ui| crate::widgets::pill_button(ui, tl!("Refresh"), false)).inner.clicked() {
+            if ui.add_enabled_ui(!app.connected.busy, |ui| crate::product::widgets::pill_button(ui, tl!("Refresh"), false)).inner.clicked() {
                 action = Some(Command::Refresh);
             }
         });
@@ -807,7 +811,10 @@ pub(crate) fn connected_page_body(ui: &mut egui::Ui, app: &mut EasyPdfApp, page:
         ConnectedPage::Notifications => {
             let unread = snapshot.notifications.iter().filter(|item| !item.is_read).count();
             if unread > 0
-                && ui.add_enabled_ui(!app.connected.busy, |ui| crate::widgets::pill_button(ui, tl!("Mark all as read"), false)).inner.clicked()
+                && ui
+                    .add_enabled_ui(!app.connected.busy, |ui| crate::product::widgets::pill_button(ui, tl!("Mark all as read"), false))
+                    .inner
+                    .clicked()
             {
                 action = Some(Command::MarkAllNotificationsRead);
             }
@@ -835,8 +842,13 @@ pub(crate) fn connected_page_body(ui: &mut egui::Ui, app: &mut EasyPdfApp, page:
         ConnectedPage::SharedDocuments => {
             ui.horizontal(|ui| {
                 ui.label(tl_ctx!("shared documents", "View"));
-                crate::widgets::radio_value(ui, &mut app.connected.shared_documents_grid, false, tl!("List"));
-                crate::widgets::radio_value(ui, &mut app.connected.shared_documents_grid, true, tl!("Grid"));
+                RadioGroup::new(tl_ctx!("shared documents", "View").to_owned(), Bind::bound(&mut app.connected.shared_documents_grid)).show(
+                    ui,
+                    |ui, _| {
+                        Radio::new(false).label(tl!("List")).show(ui);
+                        Radio::new(true).label(tl!("Grid")).show(ui);
+                    },
+                );
             });
             if snapshot.shared_documents.is_empty() {
                 ui.label(egui::RichText::new(tl!("No documents have been shared with you.")).color(t.text_muted));
@@ -850,7 +862,7 @@ pub(crate) fn connected_page_body(ui: &mut egui::Ui, app: &mut EasyPdfApp, page:
                             .inner_margin(egui::Margin::same(12))
                             .show(ui, |ui| {
                                 ui.set_width(210.0);
-                                ui.add(crate::icons::image("file-text", 24.0, t.accent));
+                                ui.colored_label(t.accent, "PDF");
                                 ui.label(egui::RichText::new(&document.name).strong());
                                 ui.label(
                                     egui::RichText::new(format!("{} · {}", document.sender_name, document.created_at)).small().color(t.text_muted),
@@ -888,26 +900,29 @@ pub(crate) fn connected_page_body(ui: &mut egui::Ui, app: &mut EasyPdfApp, page:
     close
 }
 
-pub(crate) fn ai_dialog_body(ui: &mut egui::Ui, app: &mut EasyPdfApp, t: &crate::theme::Tokens) -> bool {
+pub(crate) fn ai_dialog_body(ui: &mut egui::Ui, app: &mut EasyPdfApp, t: &crate::product::theme::Tokens) -> bool {
     let title = match app.connected.ai_task {
         AiTask::Summary => tl!("Summarize"),
         AiTask::Ask => tl!("Ask about this document"),
         AiTask::Translate => tl!("Translate"),
     };
-    ui.label(egui::RichText::new(title).font(crate::theme::semibold(18.0)));
+    ui.label(egui::RichText::new(title).font(crate::product::theme::semibold(18.0)));
     if app.connected.local_chatgpt_requested() {
         ui.label(tl!("Running this action sends the document text to OpenAI using your ChatGPT plan."));
     }
     match app.connected.ai_task {
         AiTask::Ask => {
             ui.add(
-                crate::widgets::block(&mut app.connected.ai_question).desired_rows(3).desired_width(ui.available_width()).hint_text(tl!("Question")),
+                egui::TextEdit::multiline(&mut app.connected.ai_question)
+                    .desired_rows(3)
+                    .desired_width(ui.available_width())
+                    .hint_text(tl!("Question")),
             );
         }
         AiTask::Translate => {
             ui.horizontal(|ui| {
                 ui.label(tl!("Translate to"));
-                ui.add(crate::widgets::line(&mut app.connected.ai_language));
+                ui.add(egui::TextEdit::singleline(&mut app.connected.ai_language));
             });
         }
         AiTask::Summary => {
@@ -934,10 +949,10 @@ pub(crate) fn ai_dialog_body(ui: &mut egui::Ui, app: &mut EasyPdfApp, t: &crate:
     ui.horizontal(|ui| {
         let ready =
             !app.connected.busy && app.connected.ai_ready() && (app.connected.ai_task != AiTask::Ask || !app.connected.ai_question.trim().is_empty());
-        if ui.add_enabled_ui(ready, |ui| crate::widgets::pill_button(ui, tl!("Run"), true)).inner.clicked() {
+        if ui.add_enabled_ui(ready, |ui| crate::product::widgets::pill_button(ui, tl!("Run"), true)).inner.clicked() {
             app.run_ai();
         }
-        if crate::widgets::pill_button(ui, tl!("Close"), false).clicked() {
+        if crate::product::widgets::pill_button(ui, tl!("Close"), false).clicked() {
             close = true;
         }
     });
@@ -949,7 +964,7 @@ pub(crate) fn ai_dialog_body(ui: &mut egui::Ui, app: &mut EasyPdfApp, t: &crate:
 
 fn section(ui: &mut egui::Ui, title: &str) {
     ui.add_space(8.0);
-    ui.label(egui::RichText::new(title).font(crate::theme::semibold(14.0)));
+    ui.label(egui::RichText::new(title).font(crate::product::theme::semibold(14.0)));
 }
 
 fn local_chatgpt_panel(ui: &mut egui::Ui, state: &mut State) -> Option<Command> {
@@ -959,13 +974,13 @@ fn local_chatgpt_panel(ui: &mut egui::Ui, state: &mut State) -> Option<Command> 
         if let Some(profile) = state.local_chatgpt_profile.as_ref().filter(|profile| profile.connected) {
             ui.label(&profile.account);
             ui.horizontal(|ui| {
-                if crate::widgets::pill_button(ui, tl!("Load models"), false).clicked() {
+                if crate::product::widgets::pill_button(ui, tl!("Load models"), false).clicked() {
                     action = Some(LocalChatGptCommand::LoadModels);
                 }
-                if crate::widgets::pill_button(ui, tl!("Continue with ChatGPT"), false).clicked() {
+                if crate::product::widgets::pill_button(ui, tl!("Continue with ChatGPT"), false).clicked() {
                     action = Some(LocalChatGptCommand::SignIn);
                 }
-                if crate::widgets::pill_button(ui, tl!("Disconnect"), false).clicked() {
+                if crate::product::widgets::pill_button(ui, tl!("Disconnect"), false).clicked() {
                     action = Some(LocalChatGptCommand::SignOut);
                 }
             });
@@ -973,23 +988,26 @@ fn local_chatgpt_panel(ui: &mut egui::Ui, state: &mut State) -> Option<Command> 
             let label = selected
                 .map(|model| model.label.as_str())
                 .or_else(|| (!state.local_chatgpt_model_draft.is_empty()).then_some(state.local_chatgpt_model_draft.as_str()));
-            craft_ui::ComboBox::from_id_salt("local-chatgpt-model").selected_text(label.unwrap_or(tl!("Choose model"))).show_ui(ui, |ui| {
-                for model in &state.local_chatgpt_models {
-                    ui.selectable_value(&mut state.local_chatgpt_model_draft, model.slug.clone(), &model.label);
-                }
-            });
+            let placeholder = label.unwrap_or(tl!("Choose model")).to_owned();
+            let entries: Vec<_> = state.local_chatgpt_models.iter().map(|m| Entry::new(m.slug.clone(), m.label.clone())).collect();
+            Select::new(tl!("Choose model"), Bind::bound(&mut state.local_chatgpt_model_draft).policy(EditPolicy::OnCommit), &entries)
+                .placeholder(placeholder)
+                .show(ui);
+
             let valid_model = state.local_chatgpt_models.iter().any(|model| model.slug == state.local_chatgpt_model_draft);
-            if ui.add_enabled_ui(valid_model, |ui| crate::widgets::pill_button(ui, tl!("Save AI provider"), true)).inner.clicked() {
+            if ui.add_enabled_ui(valid_model, |ui| crate::product::widgets::pill_button(ui, tl!("Save AI provider"), true)).inner.clicked() {
                 action = Some(LocalChatGptCommand::SaveModel(state.local_chatgpt_model_draft.clone()));
             }
         } else {
             if let Some(profile) = &state.local_chatgpt_profile {
                 ui.label(&profile.account);
             }
-            if crate::widgets::pill_button(ui, tl!("Continue with ChatGPT"), true).clicked() {
+            if crate::product::widgets::pill_button(ui, tl!("Continue with ChatGPT"), true).clicked() {
                 action = Some(LocalChatGptCommand::SignIn);
             }
-            if state.local_chatgpt_profile.is_some() && crate::widgets::pill_button(ui, tl!("Connect another ChatGPT account"), false).clicked() {
+            if state.local_chatgpt_profile.is_some()
+                && crate::product::widgets::pill_button(ui, tl!("Connect another ChatGPT account"), false).clicked()
+            {
                 action = Some(LocalChatGptCommand::SignInNew);
             }
             ui.label(tl!("Browser opens. Login. Allow access. Return here."));
@@ -1003,7 +1021,24 @@ fn local_chatgpt_panel(ui: &mut egui::Ui, state: &mut State) -> Option<Command> 
 
 fn finish(ui: &mut egui::Ui) -> bool {
     ui.add_space(12.0);
-    crate::widgets::pill_button(ui, tl!("OK"), true).clicked()
+    crate::product::widgets::pill_button(ui, tl!("OK"), true).clicked()
+}
+
+fn role_select(ui: &mut egui::Ui, role: &mut String, super_admin: bool) {
+    let mut entries = vec![Entry::new("user".to_owned(), tl!("User")), Entry::new("admin".to_owned(), tl!("Administrator"))];
+    if super_admin {
+        entries.push(Entry::new("super_admin".to_owned(), tl!("Super Admin")));
+    }
+    Select::new(tl!("Role"), Bind::bound(role).policy(EditPolicy::OnCommit), &entries).show(ui);
+}
+
+fn organization_select(ui: &mut egui::Ui, selected: &mut Option<u64>, organizations: &[OrganizationInfo], personal: bool) {
+    let mut entries = Vec::new();
+    if personal {
+        entries.push(Entry::new(None, tl!("Personal account")));
+    }
+    entries.extend(organizations.iter().map(|org| Entry::new(Some(org.id), org.name.clone())));
+    Select::new(tl!("Organization"), Bind::bound(selected).policy(EditPolicy::OnCommit), &entries).placeholder(tl!("Organization")).show(ui);
 }
 
 fn account_role_label(role: &str) -> &'static str {
@@ -1060,65 +1095,37 @@ fn organization_slug(name: &str) -> String {
     slug.trim_matches('-').to_string()
 }
 
-fn management_modals(ctx: &egui::Context, app: &mut EasyPdfApp, t: &crate::theme::Tokens) -> Option<Command> {
+fn management_modals(ctx: &egui::Context, app: &mut EasyPdfApp, t: &crate::product::theme::Tokens) -> Option<Command> {
     let snapshot = app.connected.snapshot.clone()?;
     let mut command = None;
 
     if let Some(mut editor) = app.connected.user_editor.clone() {
         let is_self = editor.id == snapshot.account.id;
         let mut close = false;
-        let modal = crate::widgets::show_modal(ctx, "account-edit-user", |ui| {
+        let modal = crate::product::widgets::show_modal(ctx, "account-edit-user", |ui| {
             ui.set_width(600.0);
-            ui.label(egui::RichText::new(tl!("Edit user")).font(crate::theme::semibold(18.0)));
+            ui.label(egui::RichText::new(tl!("Edit user")).font(crate::product::theme::semibold(18.0)));
             ui.add_space(8.0);
-            ui.add(crate::widgets::line(&mut editor.display_name).hint_text(tl!("Name")).desired_width(f32::INFINITY));
-            ui.add(crate::widgets::line(&mut editor.email).hint_text(tl!("Email")).desired_width(f32::INFINITY));
+            ui.add(egui::TextEdit::singleline(&mut editor.display_name).hint_text(tl!("Name")).desired_width(f32::INFINITY));
+            ui.add(egui::TextEdit::singleline(&mut editor.email).hint_text(tl!("Email")).desired_width(f32::INFINITY));
             ui.add_enabled_ui(!is_self, |ui| {
                 ui.horizontal(|ui| {
-                    craft_ui::ComboBox::from_id_salt("edit-user-role").selected_text(account_role_label(&editor.role)).show_ui(ui, |ui| {
-                        ui.selectable_value(&mut editor.role, "user".into(), tl!("User"));
-                        ui.selectable_value(&mut editor.role, "admin".into(), tl!("Administrator"));
-                        if snapshot.account.role == "super_admin" {
-                            ui.selectable_value(&mut editor.role, "super_admin".into(), tl!("Super Admin"));
-                        }
-                    });
+                    role_select(ui, &mut editor.role, snapshot.account.role == "super_admin");
+
                     if snapshot.account.role == "super_admin" && editor.role != "super_admin" {
-                        craft_ui::ComboBox::from_id_salt("edit-user-organization")
-                            .selected_text(
-                                snapshot
-                                    .organizations
-                                    .iter()
-                                    .find(|organization| Some(organization.id) == editor.organization_id)
-                                    .map_or_else(|| tl!("Personal account").to_string(), |organization| organization.name.clone()),
-                            )
-                            .show_ui(ui, |ui| {
-                                if editor.role == "user" {
-                                    ui.selectable_value(&mut editor.organization_id, None, tl!("Personal account"));
-                                }
-                                for organization in &snapshot.organizations {
-                                    ui.selectable_value(&mut editor.organization_id, Some(organization.id), &organization.name);
-                                }
-                            });
+                        organization_select(ui, &mut editor.organization_id, &snapshot.organizations, editor.role == "user");
                     }
-                    craft_ui::ComboBox::from_id_salt("edit-user-approval")
-                        .selected_text(approval_label(&editor.approval_status, editor.approval_status == "approved"))
-                        .show_ui(ui, |ui| {
-                            for (value, label) in [
-                                ("pending", tl!("Pending approval")),
-                                ("approved", tl!("Active")),
-                                ("rejected", tl!("Rejected")),
-                                ("banned", tl!("Banned")),
-                            ] {
-                                ui.selectable_value(&mut editor.approval_status, value.into(), label);
-                            }
-                        });
+                    let approvals =
+                        [("pending", tl!("Pending approval")), ("approved", tl!("Active")), ("rejected", tl!("Rejected")), ("banned", tl!("Banned"))]
+                            .map(|(value, label)| Entry::new(value.to_owned(), label));
+                    Select::new(tl!("Status"), Bind::bound(&mut editor.approval_status).policy(EditPolicy::OnCommit), &approvals).show(ui);
                 });
             });
             ui.add_space(8.0);
             ui.label(egui::RichText::new(tl!("Leave both password fields blank to keep the current password.")).small().color(t.text_muted));
             ui.horizontal(|ui| {
-                crate::widgets::password_line(ui, &mut editor.password, egui::Id::unique("edit-user-password"), tl!("New password"), 250.0);
-                crate::widgets::password_line(
+                crate::product::widgets::password_line(ui, &mut editor.password, egui::Id::unique("edit-user-password"), tl!("New password"), 250.0);
+                crate::product::widgets::password_line(
                     ui,
                     &mut editor.password_confirm,
                     egui::Id::unique("edit-user-password-confirm"),
@@ -1143,7 +1150,7 @@ fn management_modals(ctx: &egui::Context, app: &mut EasyPdfApp, t: &crate::theme
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
                     .add_enabled_ui(!editor.display_name.trim().is_empty() && !editor.email.trim().is_empty() && password_valid && role_valid, |ui| {
-                        crate::widgets::pill_button(ui, tl!("Save changes"), true)
+                        crate::product::widgets::pill_button(ui, tl!("Save changes"), true)
                     })
                     .inner
                     .clicked()
@@ -1159,7 +1166,7 @@ fn management_modals(ctx: &egui::Context, app: &mut EasyPdfApp, t: &crate::theme
                     });
                     close = true;
                 }
-                if crate::widgets::pill_button(ui, tl!("Cancel"), false).clicked() {
+                if crate::product::widgets::pill_button(ui, tl!("Cancel"), false).clicked() {
                     close = true;
                 }
             });
@@ -1172,17 +1179,17 @@ fn management_modals(ctx: &egui::Context, app: &mut EasyPdfApp, t: &crate::theme
     } else if app.connected.confirm_delete_users {
         let mut close = false;
         let selected: Vec<u64> = app.connected.selected_user_ids.iter().copied().collect();
-        let modal = crate::widgets::show_modal(ctx, "account-delete-users", |ui| {
+        let modal = crate::product::widgets::show_modal(ctx, "account-delete-users", |ui| {
             ui.set_width(460.0);
-            ui.label(egui::RichText::new(tl!("Delete selected users?")).font(crate::theme::semibold(18.0)));
+            ui.label(egui::RichText::new(tl!("Delete selected users?")).font(crate::product::theme::semibold(18.0)));
             ui.label(tl!("This action cannot be undone."));
             ui.add_space(12.0);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if crate::widgets::pill_button(ui, tl!("Delete"), true).clicked() {
+                if crate::product::widgets::pill_button(ui, tl!("Delete"), true).clicked() {
                     command = Some(Command::DeleteUsers { ids: selected.clone() });
                     close = true;
                 }
-                if crate::widgets::pill_button(ui, tl!("Cancel"), false).clicked() {
+                if crate::product::widgets::pill_button(ui, tl!("Cancel"), false).clicked() {
                     close = true;
                 }
             });
@@ -1195,17 +1202,17 @@ fn management_modals(ctx: &egui::Context, app: &mut EasyPdfApp, t: &crate::theme
         }
     } else if let Some(mut editor) = app.connected.organization_editor.clone() {
         let mut close = false;
-        let modal = crate::widgets::show_modal(ctx, "account-edit-organization", |ui| {
+        let modal = crate::product::widgets::show_modal(ctx, "account-edit-organization", |ui| {
             ui.set_width(500.0);
-            ui.label(egui::RichText::new(tl!("Edit organization")).font(crate::theme::semibold(18.0)));
-            ui.add(crate::widgets::line(&mut editor.name).hint_text(tl!("Organization name")).desired_width(f32::INFINITY));
-            ui.add(crate::widgets::line(&mut editor.slug).hint_text("slug-azienda").desired_width(f32::INFINITY));
-            ui.add(crate::widgets::checkbox(&mut editor.is_active, tl!("Active")));
+            ui.label(egui::RichText::new(tl!("Edit organization")).font(crate::product::theme::semibold(18.0)));
+            ui.add(egui::TextEdit::singleline(&mut editor.name).hint_text(tl!("Organization name")).desired_width(f32::INFINITY));
+            ui.add(egui::TextEdit::singleline(&mut editor.slug).hint_text("slug-azienda").desired_width(f32::INFINITY));
+            Checkbox::new(Bind::bound(&mut editor.is_active)).label(tl!("Active")).show(ui);
             ui.add_space(12.0);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
                     .add_enabled_ui(!editor.name.trim().is_empty() && valid_organization_slug(editor.slug.trim()), |ui| {
-                        crate::widgets::pill_button(ui, tl!("Save changes"), true)
+                        crate::product::widgets::pill_button(ui, tl!("Save changes"), true)
                     })
                     .inner
                     .clicked()
@@ -1218,7 +1225,7 @@ fn management_modals(ctx: &egui::Context, app: &mut EasyPdfApp, t: &crate::theme
                     });
                     close = true;
                 }
-                if crate::widgets::pill_button(ui, tl!("Cancel"), false).clicked() {
+                if crate::product::widgets::pill_button(ui, tl!("Cancel"), false).clicked() {
                     close = true;
                 }
             });
@@ -1232,20 +1239,23 @@ fn management_modals(ctx: &egui::Context, app: &mut EasyPdfApp, t: &crate::theme
         let name =
             snapshot.organizations.iter().find(|organization| organization.id == id).map(|organization| organization.name.as_str()).unwrap_or("");
         let mut close = false;
-        let modal = crate::widgets::show_modal(ctx, "account-delete-organization", |ui| {
+        let modal = crate::product::widgets::show_modal(ctx, "account-delete-organization", |ui| {
             ui.set_width(540.0);
-            ui.label(egui::RichText::new(tl!("Delete organization")).font(crate::theme::semibold(18.0)));
+            ui.label(egui::RichText::new(tl!("Delete organization")).font(crate::product::theme::semibold(18.0)));
             ui.label(name);
-            crate::widgets::radio_value(ui, &mut app.connected.delete_organization_users, false, tl!("Detach users and make them personal accounts"));
-            crate::widgets::radio_value(ui, &mut app.connected.delete_organization_users, true, tl!("Delete organization and all its users"));
+            RadioGroup::new(tl!("Delete organization"), Bind::bound(&mut app.connected.delete_organization_users)).show(ui, |ui, _| {
+                Radio::new(false).label(tl!("Detach users and make them personal accounts")).show(ui);
+                Radio::new(true).label(tl!("Delete organization and all its users")).show(ui);
+            });
+
             ui.label(egui::RichText::new(tl!("Organization data and cover kits will be deleted.")).small().color(t.text_muted));
             ui.add_space(12.0);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if crate::widgets::pill_button(ui, tl!("Delete"), true).clicked() {
+                if crate::product::widgets::pill_button(ui, tl!("Delete"), true).clicked() {
                     command = Some(Command::DeleteOrganization { id, delete_users: app.connected.delete_organization_users });
                     close = true;
                 }
-                if crate::widgets::pill_button(ui, tl!("Cancel"), false).clicked() {
+                if crate::product::widgets::pill_button(ui, tl!("Cancel"), false).clicked() {
                     close = true;
                 }
             });
@@ -1262,7 +1272,7 @@ fn management_modals(ctx: &egui::Context, app: &mut EasyPdfApp, t: &crate::theme
 
 /// Shared non-general Preferences pages. Returns `true` when Preferences should close.
 #[allow(clippy::cognitive_complexity, reason = "Release parity: split the connected preferences state machine in a separate refactor")]
-pub(crate) fn preferences_body(ui: &mut egui::Ui, app: &mut EasyPdfApp, t: &crate::theme::Tokens) -> bool {
+pub(crate) fn preferences_body(ui: &mut egui::Ui, app: &mut EasyPdfApp, t: &crate::product::theme::Tokens) -> bool {
     let mut action = None;
     let mut pick_cover = None;
     let mut clear_cover_draft = false;
@@ -1275,15 +1285,22 @@ pub(crate) fn preferences_body(ui: &mut egui::Ui, app: &mut EasyPdfApp, t: &crat
         PreferencesTab::Account => {
             if let Some(snapshot) = app.connected.snapshot.clone() {
                 let account = snapshot.account;
-                ui.label(egui::RichText::new(account.display_name).font(crate::theme::semibold(15.0)));
+                ui.label(egui::RichText::new(account.display_name).font(crate::product::theme::semibold(15.0)));
                 ui.label(&account.email);
                 ui.label(account.organization_name.as_deref().unwrap_or(tl!("Personal account")));
                 ui.horizontal(|ui| {
-                    if ui.add_enabled_ui(!app.connected.busy, |ui| crate::widgets::pill_button(ui, tl!("Synchronize"), false)).inner.clicked() {
+                    if ui
+                        .add_enabled_ui(!app.connected.busy, |ui| crate::product::widgets::pill_button(ui, tl!("Synchronize"), false))
+                        .inner
+                        .clicked()
+                    {
                         action = Some(Command::Refresh);
                     }
                     if cfg!(not(target_arch = "wasm32"))
-                        && ui.add_enabled_ui(!app.connected.busy, |ui| crate::widgets::pill_button(ui, tl!("Disconnect"), false)).inner.clicked()
+                        && ui
+                            .add_enabled_ui(!app.connected.busy, |ui| crate::product::widgets::pill_button(ui, tl!("Disconnect"), false))
+                            .inner
+                            .clicked()
                     {
                         action = Some(Command::Disconnect);
                     }
@@ -1292,7 +1309,7 @@ pub(crate) fn preferences_body(ui: &mut egui::Ui, app: &mut EasyPdfApp, t: &crat
                     section(ui, tl!("Users"));
                     ui.horizontal(|ui| {
                         let one_selected = app.connected.selected_user_ids.len() == 1;
-                        if ui.add_enabled_ui(one_selected, |ui| crate::widgets::pill_button(ui, tl!("Modify"), false)).inner.clicked()
+                        if ui.add_enabled_ui(one_selected, |ui| crate::product::widgets::pill_button(ui, tl!("Modify"), false)).inner.clicked()
                             && let Some(id) = app.connected.selected_user_ids.iter().next().copied()
                             && let Some(user) = snapshot.users.iter().find(|user| user.id == id)
                         {
@@ -1307,7 +1324,7 @@ pub(crate) fn preferences_body(ui: &mut egui::Ui, app: &mut EasyPdfApp, t: &crat
                             });
                         }
                         let may_delete = !app.connected.selected_user_ids.is_empty() && !app.connected.selected_user_ids.contains(&account.id);
-                        if ui.add_enabled_ui(may_delete, |ui| crate::widgets::pill_button(ui, tl!("Delete"), false)).inner.clicked() {
+                        if ui.add_enabled_ui(may_delete, |ui| crate::product::widgets::pill_button(ui, tl!("Delete"), false)).inner.clicked() {
                             app.connected.confirm_delete_users = true;
                         }
                     });
@@ -1320,7 +1337,7 @@ pub(crate) fn preferences_body(ui: &mut egui::Ui, app: &mut EasyPdfApp, t: &crat
                             ui.end_row();
                             for user in &snapshot.users {
                                 let mut selected = app.connected.selected_user_ids.contains(&user.id);
-                                if ui.add(crate::widgets::checkbox_without_text(&mut selected)).changed() {
+                                if Checkbox::new(Bind::bound(&mut selected)).show(ui).value().is_some() {
                                     if selected {
                                         app.connected.selected_user_ids.insert(user.id);
                                     } else {
@@ -1358,53 +1375,35 @@ pub(crate) fn preferences_body(ui: &mut egui::Ui, app: &mut EasyPdfApp, t: &crat
                     });
                     ui.separator();
                     ui.horizontal(|ui| {
-                        ui.add(crate::widgets::line(&mut app.connected.new_user_name).hint_text(tl!("Name")));
-                        ui.add(crate::widgets::line(&mut app.connected.new_user_email).hint_text(tl!("Email")));
+                        ui.add(egui::TextEdit::singleline(&mut app.connected.new_user_name).hint_text(tl!("Name")));
+                        ui.add(egui::TextEdit::singleline(&mut app.connected.new_user_email).hint_text(tl!("Email")));
                     });
                     ui.horizontal(|ui| {
                         if account.role == "super_admin" || account.role == "admin" {
-                            craft_ui::ComboBox::from_id_salt("new-user-role")
-                                .selected_text(tl!(account_role_label(&app.connected.new_user_role)))
-                                .show_ui(ui, |ui| {
-                                    ui.selectable_value(&mut app.connected.new_user_role, "user".into(), tl!("User"));
-                                    ui.selectable_value(&mut app.connected.new_user_role, "admin".into(), tl!("Administrator"));
-                                    if account.role == "super_admin" {
-                                        ui.selectable_value(&mut app.connected.new_user_role, "super_admin".into(), tl!("Super Admin"));
-                                    }
-                                });
+                            role_select(ui, &mut app.connected.new_user_role, account.role == "super_admin");
                         } else {
                             ui.label(tl!("User"));
                         }
                         if account.role == "super_admin" && app.connected.new_user_role != "super_admin" {
-                            craft_ui::ComboBox::from_id_salt("new-user-org")
-                                .selected_text(
-                                    snapshot
-                                        .organizations
-                                        .iter()
-                                        .find(|organization| Some(organization.id) == app.connected.new_user_organization)
-                                        .map_or_else(|| tl!("Personal account").to_string(), |organization| organization.name.clone()),
-                                )
-                                .show_ui(ui, |ui| {
-                                    if app.connected.new_user_role == "user" {
-                                        ui.selectable_value(&mut app.connected.new_user_organization, None, tl!("Personal account"));
-                                    }
-                                    for organization in &snapshot.organizations {
-                                        ui.selectable_value(&mut app.connected.new_user_organization, Some(organization.id), &organization.name);
-                                    }
-                                });
+                            organization_select(
+                                ui,
+                                &mut app.connected.new_user_organization,
+                                &snapshot.organizations,
+                                app.connected.new_user_role == "user",
+                            );
                         } else if account.role == "admin" {
                             ui.label(account.organization_name.as_deref().unwrap_or(tl!("Personal account")));
                         }
                     });
                     ui.horizontal(|ui| {
-                        crate::widgets::password_line(
+                        crate::product::widgets::password_line(
                             ui,
                             &mut app.connected.new_user_password,
                             egui::Id::unique("new-user-password"),
                             tl!("Initial password"),
                             250.0,
                         );
-                        crate::widgets::password_line(
+                        crate::product::widgets::password_line(
                             ui,
                             &mut app.connected.new_user_password_confirm,
                             egui::Id::unique("new-user-password-confirm"),
@@ -1432,7 +1431,7 @@ pub(crate) fn preferences_body(ui: &mut egui::Ui, app: &mut EasyPdfApp, t: &crat
                                 && app.connected.new_user_password.len() >= 8
                                 && new_passwords_match
                                 && (app.connected.new_user_role != "admin" || app.connected.new_user_organization.is_some()),
-                            |ui| crate::widgets::pill_button(ui, tl!("Create user"), true),
+                            |ui| crate::product::widgets::pill_button(ui, tl!("Create user"), true),
                         )
                         .inner
                         .clicked()
@@ -1454,7 +1453,7 @@ pub(crate) fn preferences_body(ui: &mut egui::Ui, app: &mut EasyPdfApp, t: &crat
                     if account.role == "super_admin" {
                         ui.horizontal(|ui| {
                             let one_selected = app.connected.selected_organization_ids.len() == 1;
-                            if ui.add_enabled_ui(one_selected, |ui| crate::widgets::pill_button(ui, tl!("Modify"), false)).inner.clicked()
+                            if ui.add_enabled_ui(one_selected, |ui| crate::product::widgets::pill_button(ui, tl!("Modify"), false)).inner.clicked()
                                 && let Some(id) = app.connected.selected_organization_ids.iter().next().copied()
                                 && let Some(organization) = snapshot.organizations.iter().find(|organization| organization.id == id)
                             {
@@ -1465,7 +1464,7 @@ pub(crate) fn preferences_body(ui: &mut egui::Ui, app: &mut EasyPdfApp, t: &crat
                                     is_active: organization.is_active,
                                 });
                             }
-                            if ui.add_enabled_ui(one_selected, |ui| crate::widgets::pill_button(ui, tl!("Delete"), false)).inner.clicked() {
+                            if ui.add_enabled_ui(one_selected, |ui| crate::product::widgets::pill_button(ui, tl!("Delete"), false)).inner.clicked() {
                                 app.connected.delete_organization_id = app.connected.selected_organization_ids.iter().next().copied();
                                 app.connected.delete_organization_users = false;
                             }
@@ -1482,7 +1481,7 @@ pub(crate) fn preferences_body(ui: &mut egui::Ui, app: &mut EasyPdfApp, t: &crat
                         for organization in &snapshot.organizations {
                             if account.role == "super_admin" {
                                 let mut selected = app.connected.selected_organization_ids.contains(&organization.id);
-                                if ui.add(crate::widgets::checkbox_without_text(&mut selected)).changed() {
+                                if Checkbox::new(Bind::bound(&mut selected)).show(ui).value().is_some() {
                                     if selected {
                                         app.connected.selected_organization_ids.insert(organization.id);
                                     } else {
@@ -1508,17 +1507,22 @@ pub(crate) fn preferences_body(ui: &mut egui::Ui, app: &mut EasyPdfApp, t: &crat
                     if account.role == "super_admin" {
                         ui.horizontal(|ui| {
                             let previous_generated = organization_slug(&app.connected.new_organization_name);
-                            let name_changed =
-                                ui.add(crate::widgets::line(&mut app.connected.new_organization_name).hint_text(tl!("Organization name"))).changed();
+                            let name_changed = ui
+                                .add(egui::TextEdit::singleline(&mut app.connected.new_organization_name).hint_text(tl!("Organization name")))
+                                .changed();
                             if name_changed
                                 && (app.connected.new_organization_slug.is_empty() || app.connected.new_organization_slug == previous_generated)
                             {
                                 app.connected.new_organization_slug = organization_slug(&app.connected.new_organization_name);
                             }
-                            ui.add(crate::widgets::line(&mut app.connected.new_organization_slug).hint_text("slug-azienda"));
+                            ui.add(egui::TextEdit::singleline(&mut app.connected.new_organization_slug).hint_text("slug-azienda"));
                             let valid = !app.connected.new_organization_name.trim().is_empty()
                                 && valid_organization_slug(app.connected.new_organization_slug.trim());
-                            if ui.add_enabled_ui(valid, |ui| crate::widgets::pill_button(ui, tl!("Create organization"), true)).inner.clicked() {
+                            if ui
+                                .add_enabled_ui(valid, |ui| crate::product::widgets::pill_button(ui, tl!("Create organization"), true))
+                                .inner
+                                .clicked()
+                            {
                                 action = Some(Command::CreateOrganization {
                                     name: app.connected.new_organization_name.trim().to_string(),
                                     slug: app.connected.new_organization_slug.trim().to_string(),
@@ -1532,9 +1536,9 @@ pub(crate) fn preferences_body(ui: &mut egui::Ui, app: &mut EasyPdfApp, t: &crat
                     ui.label(tl!("The Web editor uses the account already signed in to this site."));
                 } else {
                     ui.label(tl!("Connect the desktop app to your easyPDF Web installation."));
-                    ui.add(crate::widgets::line(&mut app.portal_url).hint_text("https://pdf.example.it"));
-                    ui.add(crate::widgets::line(&mut app.portal_email).hint_text(tl!("Email")));
-                    crate::widgets::password_line(
+                    ui.add(egui::TextEdit::singleline(&mut app.portal_url).hint_text("https://pdf.example.it"));
+                    ui.add(egui::TextEdit::singleline(&mut app.portal_email).hint_text(tl!("Email")));
+                    crate::product::widgets::password_line(
                         ui,
                         &mut app.connected.password,
                         egui::Id::unique("portal-password-disconnected"),
@@ -1544,7 +1548,7 @@ pub(crate) fn preferences_body(ui: &mut egui::Ui, app: &mut EasyPdfApp, t: &crat
                     let ready = app.portal_url.starts_with("http://") || app.portal_url.starts_with("https://");
                     if ui
                         .add_enabled_ui(ready && !app.portal_email.trim().is_empty() && !app.connected.password.is_empty(), |ui| {
-                            crate::widgets::pill_button(ui, tl!("Connect"), true)
+                            crate::product::widgets::pill_button(ui, tl!("Connect"), true)
                         })
                         .inner
                         .clicked()
@@ -1577,17 +1581,17 @@ pub(crate) fn preferences_body(ui: &mut egui::Ui, app: &mut EasyPdfApp, t: &crat
                         ui.horizontal(|ui| {
                             ui.label(egui::RichText::new(label).strong());
                             ui.label(egui::RichText::new(cover.map_or(tl!("Not selected"), |item| item.name.as_str())).color(t.text_muted));
-                            if crate::widgets::pill_button(ui, tl!("Choose PDF…"), false).clicked() {
+                            if crate::product::widgets::pill_button(ui, tl!("Choose PDF…"), false).clicked() {
                                 pick_cover = Some(purpose);
                             }
                         });
                     }
-                    ui.add(crate::widgets::line(&mut app.connected.new_kit_name).hint_text(tl!("Cover kit name")));
-                    ui.add(crate::widgets::checkbox(&mut app.cover_draft.make_default, tl!("Use as default cover kit")));
+                    ui.add(egui::TextEdit::singleline(&mut app.connected.new_kit_name).hint_text(tl!("Cover kit name")));
+                    Checkbox::new(Bind::bound(&mut app.cover_draft.make_default)).label(tl!("Use as default cover kit")).show(ui);
                     let ready = !app.connected.busy
                         && !app.connected.new_kit_name.trim().is_empty()
                         && (app.cover_draft.front.is_some() || app.cover_draft.back.is_some());
-                    if ui.add_enabled_ui(ready, |ui| crate::widgets::pill_button(ui, tl!("Save cover kit"), true)).inner.clicked() {
+                    if ui.add_enabled_ui(ready, |ui| crate::product::widgets::pill_button(ui, tl!("Save cover kit"), true)).inner.clicked() {
                         action = Some(Command::SaveCoverKit {
                             name: app.connected.new_kit_name.trim().to_string(),
                             make_default: app.cover_draft.make_default,
@@ -1607,7 +1611,7 @@ pub(crate) fn preferences_body(ui: &mut egui::Ui, app: &mut EasyPdfApp, t: &crat
                     let selected: Vec<u64> = app.connected.selected_cover_ids.iter().copied().collect();
                     if ui
                         .add_enabled_ui(!selected.is_empty() && !app.connected.busy, |ui| {
-                            crate::widgets::pill_button(ui, tl!("Delete selected"), false)
+                            crate::product::widgets::pill_button(ui, tl!("Delete selected"), false)
                         })
                         .inner
                         .clicked()
@@ -1628,7 +1632,12 @@ pub(crate) fn preferences_body(ui: &mut egui::Ui, app: &mut EasyPdfApp, t: &crat
                         ui.end_row();
                         for kit in &snapshot.cover_kits {
                             let mut selected = app.connected.selected_cover_ids.contains(&kit.id);
-                            if ui.add_enabled(snapshot.account.can_manage, crate::widgets::checkbox(&mut selected, "")).changed() {
+                            if ui
+                                .add_enabled_ui(snapshot.account.can_manage, |ui| {
+                                    Checkbox::new(Bind::bound(&mut selected)).show(ui).value().is_some()
+                                })
+                                .inner
+                            {
                                 if selected {
                                     app.connected.selected_cover_ids.insert(kit.id);
                                 } else {
@@ -1660,15 +1669,15 @@ pub(crate) fn preferences_body(ui: &mut egui::Ui, app: &mut EasyPdfApp, t: &crat
             ui.label(tl!("AI configuration to use"));
             if let Some(shared_settings) = &shared {
                 let can_select_organization = app.connected.portal_ai_available(shared_settings);
+                // A keyboard preview must not switch credentials or write to the server.
                 let previous_source = app.connected.ai_source.clone();
-                craft_ui::ComboBox::from_id_salt("ai-source")
-                    .selected_text(if app.connected.ai_source == "organization" { tl!("Organization AI") } else { tl!("Personal AI") })
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut app.connected.ai_source, "personal".into(), tl!("Personal AI"));
-                        ui.add_enabled_ui(can_select_organization, |ui| {
-                            ui.selectable_value(&mut app.connected.ai_source, "organization".into(), tl!("Organization AI"));
-                        });
-                    });
+                let sources = [
+                    Entry::new("personal".to_owned(), tl!("Personal AI")),
+                    Entry::new("organization".to_owned(), tl!("Organization AI")).enabled(can_select_organization),
+                ];
+                Select::new(tl!("AI configuration to use"), Bind::bound(&mut app.connected.ai_source).policy(EditPolicy::OnCommit), &sources)
+                    .show(ui);
+
                 if app.connected.ai_source != previous_source {
                     let settings =
                         if app.connected.ai_source == "organization" { shared.as_ref() } else { snapshot.as_ref().map(|value| &value.personal_ai) };
@@ -1715,15 +1724,12 @@ pub(crate) fn preferences_body(ui: &mut egui::Ui, app: &mut EasyPdfApp, t: &crat
                 }
                 let providers =
                     [("openai", "OpenAI / ChatGPT"), ("gemini", "Gemini"), ("openrouter", "OpenRouter"), ("compatible", "OpenAI-compatible")];
-                let provider_label = providers.iter().find(|(id, _)| *id == app.connected.ai_provider).map_or("", |(_, label)| *label);
+
                 let previous_local_choice = app.connected.local_chatgpt_requested();
                 let previous_provider = app.connected.ai_provider.clone();
                 ui.add_enabled_ui(!app.connected.busy, |ui| {
-                    craft_ui::ComboBox::from_id_salt("ai-provider").selected_text(provider_label).show_ui(ui, |ui| {
-                        for (id, label) in providers {
-                            ui.selectable_value(&mut app.connected.ai_provider, id.into(), label);
-                        }
-                    });
+                    let entries = providers.map(|(id, label)| Entry::new(id.to_owned(), label));
+                    Select::new(tl!("AI provider"), Bind::bound(&mut app.connected.ai_provider).policy(EditPolicy::OnCommit), &entries).show(ui);
                 });
                 if app.connected.ai_provider != previous_provider {
                     app.connected.ai_models.clear();
@@ -1731,14 +1737,14 @@ pub(crate) fn preferences_body(ui: &mut egui::Ui, app: &mut EasyPdfApp, t: &crat
                     app.connected.ai_secret.clear();
                 }
                 if app.connected.ai_provider == "openai" {
-                    let auth_label = if app.connected.ai_auth_mode == "chatgpt_oauth" { "ChatGPT OAuth" } else { tl!("API key") };
                     ui.add_enabled_ui(!app.connected.busy, |ui| {
-                        craft_ui::ComboBox::from_id_salt("ai-auth").selected_text(auth_label).show_ui(ui, |ui| {
-                            ui.selectable_value(&mut app.connected.ai_auth_mode, "api_key".into(), tl!("API key"));
-                            ui.add_enabled_ui(app.connected.local_chatgpt_available || web_chatgpt_available, |ui| {
-                                ui.selectable_value(&mut app.connected.ai_auth_mode, "chatgpt_oauth".into(), "ChatGPT OAuth");
-                            });
-                        });
+                        let modes = [
+                            Entry::new("api_key".to_owned(), tl!("API key")),
+                            Entry::new("chatgpt_oauth".to_owned(), "ChatGPT OAuth")
+                                .enabled(app.connected.local_chatgpt_available || web_chatgpt_available),
+                        ];
+                        Select::new(tl!("Authentication"), Bind::bound(&mut app.connected.ai_auth_mode).policy(EditPolicy::OnCommit), &modes)
+                            .show(ui);
                     });
                 } else {
                     app.connected.ai_auth_mode = "api_key".into();
@@ -1759,7 +1765,7 @@ pub(crate) fn preferences_body(ui: &mut egui::Ui, app: &mut EasyPdfApp, t: &crat
                 if app.connected.ai_auth_mode == "chatgpt_oauth" {
                     if web_chatgpt_available {
                         if ui
-                            .add_enabled_ui(!app.connected.busy, |ui| crate::widgets::pill_button(ui, tl!("Continue with ChatGPT"), true))
+                            .add_enabled_ui(!app.connected.busy, |ui| crate::product::widgets::pill_button(ui, tl!("Continue with ChatGPT"), true))
                             .inner
                             .clicked()
                         {
@@ -1768,7 +1774,7 @@ pub(crate) fn preferences_body(ui: &mut egui::Ui, app: &mut EasyPdfApp, t: &crat
                         ui.label(egui::RichText::new(tl!("Browser opens. Login. Allow access. Return here.")).small().color(t.text_muted));
                     }
                 } else {
-                    crate::widgets::password_line(
+                    crate::product::widgets::password_line(
                         ui,
                         &mut app.connected.ai_secret,
                         egui::Id::unique("ai-provider-secret"),
@@ -1777,7 +1783,7 @@ pub(crate) fn preferences_body(ui: &mut egui::Ui, app: &mut EasyPdfApp, t: &crat
                     );
                 }
                 if app.connected.ai_provider == "compatible" {
-                    ui.add(crate::widgets::line(&mut app.connected.ai_base_url).hint_text("https://server.example/v1"));
+                    ui.add(egui::TextEdit::singleline(&mut app.connected.ai_base_url).hint_text("https://server.example/v1"));
                 }
                 let saved_credential = snapshot.as_ref().is_some_and(|value| {
                     value.personal_ai.provider == app.connected.ai_provider
@@ -1791,14 +1797,13 @@ pub(crate) fn preferences_body(ui: &mut egui::Ui, app: &mut EasyPdfApp, t: &crat
                         !app.connected.ai_secret.is_empty() || saved_credential || app.connected.ai_provider == "compatible"
                     };
                 ui.horizontal(|ui| {
-                    craft_ui::ComboBox::from_id_salt("ai-model")
-                        .selected_text(if app.connected.ai_model.is_empty() { tl!("Choose model") } else { &app.connected.ai_model })
-                        .show_ui(ui, |ui| {
-                            for model in &app.connected.ai_models {
-                                ui.selectable_value(&mut app.connected.ai_model, model.clone(), model);
-                            }
-                        });
-                    if ui.add_enabled_ui(can_load_models, |ui| crate::widgets::pill_button(ui, tl!("Load models"), false)).inner.clicked() {
+                    let entries: Vec<_> = app.connected.ai_models.iter().map(|name| Entry::new(name.clone(), name.clone())).collect();
+                    let placeholder = if app.connected.ai_model.is_empty() { tl!("Choose model").to_owned() } else { app.connected.ai_model.clone() };
+                    Select::new(tl!("Choose model"), Bind::bound(&mut app.connected.ai_model).policy(EditPolicy::OnCommit), &entries)
+                        .placeholder(placeholder)
+                        .show(ui);
+
+                    if ui.add_enabled_ui(can_load_models, |ui| crate::product::widgets::pill_button(ui, tl!("Load models"), false)).inner.clicked() {
                         action = Some(Command::LoadModels {
                             source: "personal".into(),
                             provider: app.connected.ai_provider.clone(),
@@ -1819,7 +1824,12 @@ pub(crate) fn preferences_body(ui: &mut egui::Ui, app: &mut EasyPdfApp, t: &crat
                     for user in value.users.iter().filter(|user| user.id != value.account.id && user.is_active && user.approval_status == "approved")
                     {
                         let mut selected = app.connected.ai_shared_user_ids.contains(&user.id);
-                        if ui.add(crate::widgets::checkbox(&mut selected, format!("{} ({})", user.display_name, user.email))).changed() {
+                        if Checkbox::new(Bind::bound(&mut selected))
+                            .label(format!("{} ({})", user.display_name, user.email))
+                            .show(ui)
+                            .value()
+                            .is_some()
+                        {
                             if selected {
                                 app.connected.ai_shared_user_ids.insert(user.id);
                             } else {
@@ -1830,7 +1840,7 @@ pub(crate) fn preferences_body(ui: &mut egui::Ui, app: &mut EasyPdfApp, t: &crat
                 }
                 let can_save = app.connected.ai_auth_mode != "chatgpt_oauth" || (web_chatgpt_available && saved_credential);
                 if ui
-                    .add_enabled_ui(can_save && !app.connected.busy, |ui| crate::widgets::pill_button(ui, tl!("Save AI provider"), true))
+                    .add_enabled_ui(can_save && !app.connected.busy, |ui| crate::product::widgets::pill_button(ui, tl!("Save AI provider"), true))
                     .inner
                     .clicked()
                 {
@@ -1856,7 +1866,14 @@ pub(crate) fn preferences_body(ui: &mut egui::Ui, app: &mut EasyPdfApp, t: &crat
             };
             if let Some(help) = help {
                 ui.horizontal_wrapped(|ui| {
-                    ui.add(crate::icons::image("info", 16.0, t.accent));
+                    // Draw the information symbol even when the current font lacks U+24D8.
+                    let size = ui.text_style_height(&egui::TextStyle::Body).max(14.0);
+                    let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(size), egui::Sense::hover());
+                    let c = rect.center();
+                    let stroke = egui::Stroke::new(1.4, t.accent);
+                    ui.painter().circle_stroke(c, size * 0.42, stroke);
+                    ui.painter().circle_filled(c - egui::vec2(0.0, size * 0.19), 1.0, t.accent);
+                    ui.painter().line_segment([c - egui::vec2(0.0, size * 0.04), c + egui::vec2(0.0, size * 0.22)], stroke);
                     ui.label(egui::RichText::new(help).small().color(t.text_muted));
                 });
             }
@@ -1878,13 +1895,13 @@ pub(crate) fn preferences_body(ui: &mut egui::Ui, app: &mut EasyPdfApp, t: &crat
     if app.connected.tab == PreferencesTab::Covers { close } else { finish(ui) }
 }
 
-fn cover_preview(ui: &mut egui::Ui, id: u64, side: &str, encoded: Option<&str>, name: Option<&str>, t: &crate::theme::Tokens) {
+fn cover_preview(ui: &mut egui::Ui, id: u64, side: &str, encoded: Option<&str>, name: Option<&str>, t: &crate::product::theme::Tokens) {
     use base64::Engine as _;
     if let Some(bytes) = encoded.and_then(|value| base64::engine::general_purpose::STANDARD.decode(value).ok()) {
         ui.add(egui::Image::from_bytes(format!("bytes://cover-{id}-{side}.png"), bytes).fit_to_exact_size(egui::vec2(54.0, 72.0)));
     } else {
         ui.vertical(|ui| {
-            ui.add(crate::icons::image("file-text", 22.0, t.accent));
+            ui.colored_label(t.accent, "PDF");
             ui.label(egui::RichText::new(name.unwrap_or(tl!("Not present"))).small().color(t.text_muted));
         });
     }
@@ -1946,29 +1963,45 @@ mod tests {
     fn desktop_preferences_hide_the_web_notice_and_offer_native_sign_in() {
         use egui_kittest::{Harness, kittest::Queryable};
 
-        let mut app = EasyPdfApp::new();
-        app.set_option("language", "en").unwrap();
-        app.connected.tab = PreferencesTab::Ai;
-        let mut fonts_ready = false;
-        let mut harness = Harness::builder().with_accessibility_check(false).build_ui_state(
-            move |ui, app| {
-                if !fonts_ready {
-                    ui.ctx().set_fonts(crate::theme::font_definitions());
-                    fonts_ready = true;
-                    return;
-                }
-                let tokens = crate::theme::Tokens::get(ui.ctx());
-                preferences_body(ui, app, &tokens);
-            },
-            app,
-        );
+        let mut harness = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_accessibility_check(false).build_eframe(|cc| {
+            EasyPdfApp::install_runtime(&cc.egui_ctx);
+            let mut app = EasyPdfApp::for_unit_tests();
+            app.set_option(&cc.egui_ctx, "language", "en").unwrap();
+            app.preferences_page = true;
+            app.connected.tab = PreferencesTab::Ai;
+            app
+        });
         let web_notice = "ChatGPT OAuth for the web is in development. Other AI providers are available.";
-        harness.run();
+        harness.run_steps(5);
         assert!(harness.query_by_label(web_notice).is_none());
+
+        // A preview followed by Escape must leave the unsaved credential intact.
+        harness.state_mut().connected.ai_provider = "openai".to_owned();
+        harness.state_mut().connected.ai_model = "test-model".to_owned();
+        harness.state_mut().connected.ai_secret = "test-draft".to_owned();
+        harness.run_steps(5);
+        harness.get_by_role_and_label(egui::accesskit::Role::ComboBox, "AI provider").click();
+        harness.run_steps(5);
+        harness.key_press(egui::Key::ArrowDown);
+        harness.run_steps(5);
+        assert_eq!(harness.state().connected.ai_provider, "openai");
+        assert_eq!(harness.state().connected.ai_secret, "test-draft");
+        harness.key_press(egui::Key::Escape);
+        harness.run_steps(5);
+        assert_eq!(harness.state().connected.ai_model, "test-model");
+        assert_eq!(harness.state().connected.ai_secret, "test-draft");
+        harness.get_by_role_and_label(egui::accesskit::Role::ComboBox, "AI provider").click();
+        harness.run_steps(5);
+        harness.key_press(egui::Key::ArrowDown);
+        harness.run_steps(5);
+        harness.key_press(egui::Key::Enter);
+        harness.run_steps(5);
+        assert_eq!(harness.state().connected.ai_provider, "gemini");
+        assert!(harness.state().connected.ai_secret.is_empty());
 
         harness.state_mut().connected.local_chatgpt_available = true;
         harness.state_mut().connected.select_local_chatgpt();
-        harness.run();
+        harness.run_steps(5);
         assert!(harness.query_by_label(web_notice).is_none());
         assert!(harness.query_by_label("Continue with ChatGPT").is_some());
     }
@@ -2012,11 +2045,53 @@ mod tests {
         assert_eq!(state.selected_cover, Some(9));
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn cover_picker_reverts_the_visible_preview_on_escape() {
+        use egui_kittest::{Harness, kittest::Queryable};
+
+        let mut harness = Harness::builder().with_size(egui::vec2(1200.0, 900.0)).with_accessibility_check(false).build_eframe(|cc| {
+            EasyPdfApp::install_runtime(&cc.egui_ctx);
+            let mut app = EasyPdfApp::for_unit_tests();
+            app.set_option(&cc.egui_ctx, "language", "en").unwrap();
+            app.connected.snapshot = Some(Snapshot {
+                cover_kits: vec![
+                    CoverKitInfo { id: 1, name: "Kit A".into(), is_default: true, ..Default::default() },
+                    CoverKitInfo { id: 2, name: "Kit B".into(), ..Default::default() },
+                ],
+                ..Default::default()
+            });
+            app.cover_draft.selected_kit = Some(1);
+            app.product_dialog = Some(crate::product::Dialog::Covers);
+            app
+        });
+        harness.run_steps(5);
+        let combo = egui::accesskit::Role::ComboBox;
+        harness.get_by_role_and_label(combo, "Choose a cover kit").click();
+        harness.run_steps(5);
+        harness.key_press(egui::Key::ArrowDown);
+        harness.run_steps(5);
+        assert!(harness.query_by_label("Kit B").is_some());
+        assert_eq!(harness.state().cover_draft.selected_kit, Some(1));
+        harness.key_press(egui::Key::Escape);
+        harness.run_steps(5);
+        assert!(harness.query_by_label("Kit B").is_none(), "Escape must dismiss the preview");
+        assert!(harness.state().product_dialog.is_some());
+        assert_eq!(harness.state().cover_draft.selected_kit, Some(1));
+        harness.get_by_role_and_label(combo, "Choose a cover kit").click();
+        harness.run_steps(5);
+        harness.key_press(egui::Key::ArrowDown);
+        harness.run_steps(5);
+        harness.key_press(egui::Key::Enter);
+        harness.run_steps(5);
+        assert_eq!(harness.state().cover_draft.selected_kit, Some(2));
+    }
+
     #[test]
     fn refreshed_snapshot_loads_the_default_cover_requested_by_apply_covers() {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let commands = Arc::clone(&seen);
-        let mut app = EasyPdfApp::new();
+        let mut app = EasyPdfApp::new(&egui::Context::default());
         app.connected.load_default_cover_after_refresh = true;
         app.connected_command = Some(Box::new(move |command| {
             if let Command::LoadCoverKit { id } = command {
@@ -2073,7 +2148,7 @@ mod tests {
 
     #[test]
     fn downloaded_shared_document_enters_the_normal_open_queue() {
-        let mut app = EasyPdfApp::new();
+        let mut app = EasyPdfApp::new(&egui::Context::default());
         let bytes = b"%PDF-1.7\n%%EOF\n".to_vec();
         match app.connected_events.lock() {
             Ok(mut events) => events.push(Event::SharedDocumentLoaded { name: "shared.pdf".into(), bytes: bytes.clone() }),

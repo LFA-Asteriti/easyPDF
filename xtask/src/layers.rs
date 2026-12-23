@@ -90,6 +90,7 @@ pub const TABLE: &[(&str, Class)] = &[
     ("easypdf", Class::Exempt),
     ("cli", Class::Exempt),
     ("web", Class::Exempt),
+    ("ocr-worker", Class::Exempt),
     ("xtask", Class::Exempt),
 ];
 
@@ -286,7 +287,7 @@ mod tests {
     fn current_graph_shape_passes() {
         let g = [
             c("easypdf-geom", &[]),
-            c("easypdf-render", &[("hayro", Normal, false), ("lopdf", Normal, false)]),
+            c("easypdf-render", &[("craft-pdf", Normal, false), ("lopdf", Normal, false)]),
             c("easypdf-engine", &[("easypdf-render", Normal, true)]),
             c("easypdf-ui-egui", &[("easypdf-engine", Normal, true), ("egui", Normal, false), ("egui_kittest", Dev, false)]),
             c("easypdf", &[("easypdf-ui-egui", Normal, true)]),
@@ -356,7 +357,7 @@ mod tests {
 
     #[test]
     fn apps_exempt() {
-        for app in ["easypdf", "easypdf-cli", "easypdf-web", "xtask"] {
+        for app in ["easypdf", "easypdf-cli", "easypdf-web", "easypdf-ocr-worker", "xtask"] {
             assert!(check(&[c(app, &[("egui", Normal, false), ("easypdf-ui-egui", Normal, true)])]).is_empty());
         }
     }

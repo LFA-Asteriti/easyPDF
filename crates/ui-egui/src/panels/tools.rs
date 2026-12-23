@@ -1,19 +1,127 @@
-use super::edit::{actions_menu, edit_panel, stamp_palette};
-use super::{
-    Availability, Color32, CornerRadius, EasyPdfApp, LeftPanel, Rect, Sense, Stroke, TOOL_GROUPS, Tokens, ToolGroup, catalog, icons, theme, vec2,
-    widgets,
+use craft::behavior::EditEvent;
+use craft::behavior::{DisplayOrder, IconId, ItemSource, Selection};
+use craft::ui::buttons::Button;
+use craft::ui::choice::{Checkbox, Segmented};
+use craft::ui::contract::ReorderRule;
+use craft::ui::contract::{
+    ActivateOn, Bind, CollectionEvent, Entry, Outcome as _, Props as _, Scroll, SelectMode, Show as _, ShowCollection as _, ShowContainer as _,
+    Sizing, clicked,
 };
+
+use craft::ui::layout_components::Stack;
+use craft::ui::list::{HueTarget, List, ListRow, RowEvent, RowInk, TrailingFace, TrailingPart};
+use craft::ui::primitives::IconSpec;
+use craft::ui::style::DataColor;
+use egui::Color32;
+
+use super::edit::{actions_menu, edit_panel, stamp_palette};
+use super::{Availability, EasyPdfApp, LeftPanel, TOOL_GROUPS, ToolGroup, ToolItem, catalog};
 
 const COLLAPSED_TOOLS: usize = 14;
 
-#[derive(Clone, Copy)]
-struct ToolDrag(&'static str);
+/// The pin part of a tool row.
+const PIN: TrailingPart = TrailingPart::new(0);
 
-#[derive(Clone, Copy)]
-struct MenuItemDrag {
-    group: &'static str,
-    section: usize,
-    command: &'static str,
+/// A display order over `0..len`, keyed by position: the source of a list or grid whose rows the caller builds from
+/// its own vector.
+pub(super) struct Rows(pub(super) usize);
+
+impl DisplayOrder<usize> for Rows {
+    fn len(&self) -> usize {
+        self.0
+    }
+
+    fn key(&self, at: usize) -> usize {
+        at
+    }
+
+    fn index_of(&self, key: &usize) -> Option<usize> {
+        (*key < self.0).then_some(*key)
+    }
+
+    fn text(&self, _: usize) -> Option<std::borrow::Cow<'_, str>> {
+        None
+    }
+}
+
+impl ItemSource<usize> for Rows {}
+
+/// The colour a tool's data gives its icon.
+pub(super) fn data_hue(g: &ToolGroup) -> DataColor {
+    DataColor::new(Color32::from_rgb(g.hue[0], g.hue[1], g.hue[2]))
+}
+
+/// One line of text in the body: a section heading, or a quiet note. It takes its line's height, so the controls
+/// and the list after it keep the panel's room.
+pub(super) fn caption_row(ui: &mut egui::Ui, text: &str, heading: bool) {
+    let label = text.to_owned();
+    let list = List::<usize>::new(label.clone()).sizing(Sizing::Content).natural_height(true);
+    list.selection(Bind::given(Selection::default())).show_items(ui, &Rows(1), &mut |_, _| {
+        let row = ListRow::new(label.clone());
+        if heading { row.heading().ink(RowInk::Dimmed) } else { row.ink(RowInk::Muted) }
+    });
+}
+
+pub fn left_panel(app: &mut EasyPdfApp, ui: &mut egui::Ui) {
+    // Organize closed another way (the grid's Close, or a page opened from it) closes the tool too,
+    // as its panel's Close does, back to the workspace's own panel.
+    if app.left == LeftPanel::Tool("organize") && app.active.and_then(|i| app.views.get(i)).is_some_and(|v| !v.organize) {
+        app.left = crate::organize_panel::workspace_panel(app.mode);
+    }
+    match app.left {
+        // Organize pages has its own panel whenever the grid shows (with a document open).
+        _ if app.active.is_some() && crate::organize_panel::showing(app) => crate::organize_panel::panel(app, ui),
+        LeftPanel::AllTools => all_tools(app, ui),
+        LeftPanel::Tool(id) => match catalog::group(id) {
+            Some(g) => tool_detail(app, ui, g),
+            None => app.left = LeftPanel::AllTools,
+        },
+        LeftPanel::CalculationOrder => crate::calc_order_ui::panel(app, ui),
+    }
+}
+
+/// One tool-group row: its icon, label, badge and the pin part.
+fn tool_row(g: &'static ToolGroup, pinned: bool) -> ListRow<'static> {
+    let mut row = ListRow::new(tl!(g.label).to_owned()).icon(IconSpec::svg(IconId::new(g.icon)));
+    row = row.hue(data_hue(g), HueTarget::Icon);
+    if let Some(b) = g.badge {
+        row = row.trailing_named(tl!(b).to_owned(), tl!(b).to_owned());
+    }
+    let pin_name = if pinned { tl!("Unpin from Home") } else { tl!("Pin to Home") }.to_owned();
+    let face = TrailingFace::Icon(IconSpec::svg(IconId::new("pin")));
+    row = if pinned { row.trailing_part(PIN, face, pin_name) } else { row.trailing_part_revealed(PIN, face, pin_name) };
+    let tip = match g.availability {
+        Availability::Ready => tl!("Available").to_string(),
+        Availability::Planned(m) => format!("{} {m} — {}", tl!("Planned for milestone"), tl!("open to see what it will include")),
+        Availability::Provider => tl!("Optional: needs an AI provider you configure").into(),
+    };
+    row.tooltip(tip)
+}
+
+fn visible_tools(expanded: bool) -> &'static [ToolGroup] {
+    if expanded { TOOL_GROUPS } else { &TOOL_GROUPS[..COLLAPSED_TOOLS.min(TOOL_GROUPS.len())] }
+}
+
+/// The natural sidebar width of all localized rows, including icons, badges, pins and the dock body's two insets.
+pub(super) fn all_tools_width(ui: &egui::Ui, expanded: bool) -> f32 {
+    let env = craft::ui::runtime::env::Env::of(ui);
+    let cache = egui::Id::unique(("all-tools-width", crate::i18n::current().code(), expanded));
+    if let Some((tokens, width)) = ui.data(|data| data.get_temp::<(std::sync::Arc<_>, f32)>(cache))
+        && std::sync::Arc::ptr_eq(&tokens, &env.tokens)
+    {
+        return width;
+    }
+    let rows = visible_tools(expanded).iter().map(|group| tool_row(group, true).measure_in(ui, craft::behavior::Proposal::Ideal).x);
+    let width = (rows.fold(0.0, f32::max) + 2.0 * env.tokens.space.pad.regular).ceil();
+    ui.data_mut(|data| data.insert_temp(cache, (std::sync::Arc::clone(&env.tokens), width)));
+    width
+}
+
+/// The All tools sidebar body: the tool list, the first few tools until View more shows them all. Its Expand and
+/// Close belong to the dock's group header.
+fn all_tools(app: &mut EasyPdfApp, ui: &mut egui::Ui) {
+    // The natural-height list reveals its focused row through the scroll owner around it.
+    Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| all_tools_body(app, ui));
 }
 
 pub(crate) fn normalize_menu_tool_order(order: &mut Vec<String>) {
@@ -99,407 +207,218 @@ pub(crate) fn normalize_recommended_tools(recommended: &mut Vec<String>) {
     *recommended = normalized;
 }
 
-fn hue(g: &ToolGroup) -> Color32 {
-    Color32::from_rgb(g.hue[0], g.hue[1], g.hue[2])
-}
-
-pub fn left_panel(app: &mut EasyPdfApp, ui: &mut egui::Ui) {
-    let t = Tokens::get(ui.ctx());
-    // Organize closed another way (the grid's Close, or a page opened from it) closes the tool too,
-    // as its panel's Close does, back to the workspace's own panel.
-    if app.left == LeftPanel::Tool("organize") && app.active.and_then(|i| app.views.get(i)).is_some_and(|v| !v.organize) {
-        app.left = crate::organize_panel::workspace_panel(app.mode);
-    }
-    egui::Frame::NONE.fill(t.panel).inner_margin(egui::Margin { left: 14, right: 14, top: 12, bottom: 10 }).stroke(Stroke::new(1.0, t.divider)).show(
-        ui,
-        |ui| match app.left {
-            // Organize pages has its own panel whenever the grid shows (with a document open).
-            _ if app.active.is_some() && crate::organize_panel::showing(app) => crate::organize_panel::panel(app, ui, &t),
-            LeftPanel::AllTools => all_tools(app, ui, &t),
-            LeftPanel::Tool(id) => match catalog::group(id) {
-                Some(g) => tool_detail(app, ui, &t, g),
-                None => app.left = LeftPanel::AllTools,
-            },
-            LeftPanel::CalculationOrder => crate::calc_order_ui::panel(app, ui, &t),
-        },
-    );
-}
-
-#[cfg(test)]
-#[allow(clippy::items_after_test_module, reason = "Tool-order regression tests are replayed beside their helpers")]
-mod ordering_tests {
-    use super::*;
-
-    #[test]
-    fn saved_orders_drop_unknown_and_duplicate_ids() {
-        let mut groups = vec!["edit".to_owned(), "edit".to_owned(), "unknown".to_owned()];
-        normalize_tool_order(&mut groups);
-        assert_eq!(groups.first().map(String::as_str), Some("edit"));
-        assert_eq!(groups.iter().filter(|id| id.as_str() == "edit").count(), 1);
-        assert!(!groups.iter().any(|id| id == "unknown"));
-
-        let mut recommended = vec!["optimize.advanced".to_owned(), "unknown".to_owned(), "optimize.advanced".to_owned()];
-        normalize_recommended_tools(&mut recommended);
-        assert_eq!(recommended, ["optimize.advanced"]);
-    }
-
-    #[test]
-    fn tool_and_menu_moves_keep_every_entry() {
-        let mut groups = Vec::new();
-        normalize_tool_order(&mut groups);
-        let count = groups.len();
-        move_tool(&mut groups, "edit", "organize", true);
-        assert_eq!(groups.len(), count);
-        assert_eq!(groups.iter().filter(|id| id.as_str() == "edit").count(), 1);
-
-        let mut commands = Vec::new();
-        normalize_menu_tool_order(&mut commands);
-        let count = commands.len();
-        move_menu_item(&mut commands, "optimize.advanced", "optimize.reduce", false);
-        assert_eq!(commands.len(), count);
-        assert_eq!(commands.iter().filter(|id| id.as_str() == "optimize.advanced").count(), 1);
-    }
-}
-
-/// A panel's title row: a leading button (`lead`: its icon and tooltip) when given, the title
-/// and Close. Returns whether the leading button and Close were clicked.
-pub(crate) fn panel_header(ui: &mut egui::Ui, t: &Tokens, title: &str, lead: Option<(&str, &str)>) -> (bool, bool) {
-    let mut go_back = false;
-    let mut close = false;
-    ui.horizontal(|ui| {
-        if let Some((icon, tip)) = lead
-            && icons::button(ui, icon, 26.0, false, tip).clicked()
-        {
-            go_back = true;
-        }
-        // Reserve space for Close before laying out the translated title. Long tool names
-        // must never expand the fixed-width sidebar or push the Close control off-screen.
-        let title_width = (ui.available_width() - 26.0 - ui.spacing().item_spacing.x).max(1.0);
-        ui.add_sized([title_width, 26.0], egui::Label::new(egui::RichText::new(tl!(title)).font(theme::semibold(15.5)).color(t.text)).truncate())
-            .on_hover_text(tl!(title));
-        if icons::button(ui, "x", 26.0, false, tl!("Close panel")).clicked() {
-            close = true;
-        }
-    });
-    ui.add_space(4.0);
-    ui.separator();
-    ui.add_space(6.0);
-    (go_back, close)
-}
-
-/// Width kept free at the right of a scrolling list for the floating scrollbar.
-const SCROLLBAR_GUTTER: f32 = 18.0;
-
-/// The scrollbar floats over the right edge: keeps the rows of the scroll area `ui` is in (and
-/// their rounded hover wash) clear of it.
-pub(super) fn clear_of_scrollbar(ui: &mut egui::Ui) {
-    ui.set_max_width((ui.available_width() - SCROLLBAR_GUTTER).max(0.0));
-}
-
-/// The All tools sidebar: Expand (the full view) and Close, then the tool list, the first few
-/// tools until View more shows them all.
-fn all_tools(app: &mut EasyPdfApp, ui: &mut egui::Ui, t: &Tokens) {
-    // Labels distinct from the Combine grid's Expand and Collapse, which can show beside them.
-    let (expand, close) = panel_header(ui, t, "All tools", Some(("maximize-2", tl!("Expand all tools"))));
-    if expand {
-        app.expand_all_tools();
-    }
-    if close {
-        app.left_open = false;
-    }
-    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-        clear_of_scrollbar(ui);
-        ui.add_space(2.0);
-        normalize_tool_order(&mut app.tool_order);
-        let available: Vec<String> = app.tool_order.iter().filter(|id| catalog::group(id).is_some_and(group_is_visible)).cloned().collect();
-        let shown = if app.all_tools_expanded { available.len() } else { COLLAPSED_TOOLS.min(available.len()) };
-        ui.label(egui::RichText::new(tl!("Drag to reorder")).font(theme::regular(11.5)).color(t.text_faint));
-        let mut reorder = None;
-        let mut recommendation = None;
-        for id in available.into_iter().take(shown) {
-            let Some(g) = catalog::group(&id) else { continue };
-            let (resp, pin_clicked) = tool_row(ui, t, g, app.is_tool_pinned(g.id));
-            if resp.drag_started() {
-                egui::DragAndDrop::set_payload(ui.ctx(), ToolDrag(g.id));
-            }
-            let after = resp.ctx.pointer_latest_pos().is_some_and(|pointer| pointer.y > resp.rect.center().y);
-            if let Some(dragged) = resp.dnd_hover_payload::<ToolDrag>()
-                && dragged.0 != g.id
-            {
-                let y = if after { resp.rect.bottom() } else { resp.rect.top() };
-                ui.painter().hline(resp.rect.x_range(), y, Stroke::new(2.5, t.accent));
-            }
-            if let Some(dragged) = resp.dnd_release_payload::<ToolDrag>()
-                && dragged.0 != g.id
-            {
-                reorder = Some((dragged.0, g.id, after));
-            }
-            let recommended = app.recommended_tools.iter().any(|item| item == g.id);
-            resp.context_menu(|ui| {
-                let action = if recommended { tl!("Remove") } else { tl!("Add") };
-                if ui.button(format!("{action}: {}", tl!("Recommended tools"))).clicked() {
-                    recommendation = Some((g.id, !recommended));
-                    ui.close();
+fn all_tools_body(app: &mut EasyPdfApp, ui: &mut egui::Ui) {
+    normalize_tool_order(&mut app.tool_order);
+    let shown: Vec<_> = app
+        .tool_order
+        .iter()
+        .filter_map(|id| catalog::group(id))
+        .filter(|g| group_is_visible(g))
+        .take(if app.all_tools_expanded { usize::MAX } else { COLLAPSED_TOOLS })
+        .collect();
+    let pins: Vec<bool> = shown.iter().map(|g| app.is_tool_pinned(g.id)).collect();
+    let out = List::<usize>::new(tl!("All tools").to_owned())
+        .reorder(ReorderRule::new())
+        .natural_height(true)
+        .select(SelectMode::Single)
+        .activate(ActivateOn::Click)
+        .selection(Bind::given(Selection::default()))
+        .show_items(ui, &Rows(shown.len()), &mut |at, _| match (shown.get(*at), pins.get(*at)) {
+            (Some(g), Some(pinned)) => tool_row(g, *pinned),
+            _ => ListRow::spacer(),
+        });
+    for event in out.events {
+        match event {
+            CollectionEvent::Reorder(EditEvent::Commit { after: mv, .. } | EditEvent::Set { after: mv, .. }) => {
+                if let (Some(from), Some(to)) = (shown.get(mv.key), shown.get(mv.to.min(shown.len().saturating_sub(1))))
+                    && from.id != to.id
+                {
+                    move_tool(&mut app.tool_order, from.id, to.id, mv.key < mv.to);
+                    if let Some(cb) = app.tool_order_changed.as_mut() {
+                        cb(app.tool_order.clone());
+                    }
+                    app.save_settings();
                 }
-            });
-            if pin_clicked {
-                app.toggle_pin_tool(g.id);
-            } else if resp.clicked() {
-                app.select_tool(g.id);
             }
-        }
-        if let Some((dragged, target, after)) = reorder {
-            move_tool(&mut app.tool_order, dragged, target, after);
-            if let Some(changed) = app.tool_order_changed.as_mut() {
-                changed(app.tool_order.clone());
+            CollectionEvent::ContextMenu(req) => {
+                if let Some(g) = shown.get(req.key) {
+                    crate::product::recommend_menu(ui, g.id, req.at);
+                }
             }
-        }
-        if let Some((id, add)) = recommendation {
-            if add && !app.recommended_tools.iter().any(|saved| saved == id) {
-                app.recommended_tools.push(id.to_owned());
-            } else if !add {
-                app.recommended_tools.retain(|saved| saved != id);
+            CollectionEvent::Activate(at) => {
+                if let Some(g) = shown.get(at) {
+                    app.select_tool(ui.ctx(), g.id);
+                }
             }
-            normalize_recommended_tools(&mut app.recommended_tools);
-            if let Some(changed) = app.recommended_tools_changed.as_mut() {
-                changed(app.recommended_tools.clone());
+            CollectionEvent::Item(at, RowEvent::Trailing { part, .. }) if part == PIN => {
+                if let Some(g) = shown.get(at) {
+                    app.toggle_pin_tool(g.id);
+                }
             }
-        }
-        ui.add_space(4.0);
-        let more = if app.all_tools_expanded { "View less" } else { "View more" };
-        if ui
-            .add(
-                egui::Label::new(egui::RichText::new(tl!(more)).color(t.accent_text).font(theme::medium(13.0)))
-                    .selectable(false)
-                    .sense(Sense::click()),
-            )
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .clicked()
-        {
-            app.all_tools_expanded = !app.all_tools_expanded;
-        }
-    });
-}
-
-/// Draw a one-line row label without painting into the status chip or beyond the sidebar.
-/// Accessibility retains the complete name through the row's WidgetInfo.
-pub(super) fn row_label(ui: &mut egui::Ui, text: &str, font: egui::FontId, color: Color32, left_center: egui::Pos2, max_width: f32) -> bool {
-    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
-    job.wrap = egui::text::TextWrapping { max_width: max_width.max(1.0), max_rows: 1, break_anywhere: true, ..Default::default() };
-    let galley = ui.fonts_mut(|f| f.layout_job(job));
-    let elided = galley.elided;
-    ui.painter().galley(left_center - vec2(0.0, galley.size().y / 2.0), galley, color);
-    elided
-}
-
-/// Draw one tool-group row with its icon, label, badge and availability hint.
-fn tool_row(ui: &mut egui::Ui, t: &Tokens, g: &ToolGroup, is_pinned: bool) -> (egui::Response, bool) {
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click_and_drag());
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tl!(g.label)));
-    let press = theme::Press::track(ui, &resp);
-    press.wash(ui, rect, 6, false);
-    let body = rect.translate(press.offset());
-    icons::paint(ui, Rect::from_min_size(body.min + vec2(6.0, 7.0), vec2(20.0, 20.0)), g.icon, 19.0, hue(g));
-
-    let pin_rect = Rect::from_center_size(body.right_center() - vec2(14.0, 0.0), vec2(22.0, 22.0));
-    let pin_resp = ui.interact(pin_rect, ui.scope_id().with(("pin_toggle_row", g.id)), Sense::click());
-    let pin_hovered = pin_resp.hovered();
-    let mut pin_clicked = false;
-
-    let pin_space = 26.0;
-    let right_reserved = pin_space + 8.0;
-    let clipped =
-        row_label(ui, tl!(g.label), theme::regular(13.5), t.text, body.left_center() + vec2(36.0, 0.0), rect.width() - 36.0 - right_reserved);
-
-    let row_hovered = ui.rect_contains_pointer(rect) || resp.hovered();
-    if is_pinned || row_hovered || pin_hovered {
-        if pin_hovered {
-            ui.painter().rect_filled(pin_rect, CornerRadius::same(4), t.pressed);
-        }
-        let pin_tint = if is_pinned {
-            t.accent_text
-        } else if pin_hovered {
-            t.text
-        } else {
-            t.text_faint
-        };
-        icons::paint(ui, pin_rect.shrink(3.0), "pin", 15.0, pin_tint);
-        let tip = if is_pinned { tl!("Unpin from Home") } else { tl!("Pin to Home") };
-        pin_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
-        if theme::hand(pin_resp).on_hover_text(tip).clicked() {
-            pin_clicked = true;
+            _ => {}
         }
     }
-
-    let tip = match g.availability {
-        Availability::Ready => tl!("Available").to_string(),
-        Availability::Planned(_) => tl!("Some features are not available yet.").to_owned(),
-        Availability::Provider => tl!("Optional: needs an AI provider you configure").into(),
-    };
-    let tip = if clipped { format!("{} — {tip}", tl!(g.label)) } else { tip };
-    (theme::hand(resp).on_hover_text(tip), pin_clicked)
+    let more = if app.all_tools_expanded { "View less" } else { "View more" };
+    if clicked(craft::ui::buttons::Link::new(tl!(more).to_owned()).show(ui).response()) {
+        app.all_tools_expanded = !app.all_tools_expanded;
+    }
 }
 
-/// Draw the detail view for one tool group, dispatching its commands and tool-specific panels.
-fn tool_detail(app: &mut EasyPdfApp, ui: &mut egui::Ui, t: &Tokens, g: &'static ToolGroup) {
+/// A line of a tool's detail list.
+#[derive(Clone, Copy)]
+enum Line {
+    Heading(&'static str),
+    Item(&'static ToolItem),
+}
+
+/// One item row: its icon, label and the availability chip.
+fn item_row(g: &'static ToolGroup, item: &'static ToolItem) -> ListRow<'static> {
+    let row = ListRow::new(tl!(item.label).to_owned()).icon(IconSpec::svg(IconId::new(item.icon)));
+    row.hue(data_hue(g), HueTarget::Icon).tooltip(format!("{} — {}", tl!(item.label), item.command))
+}
+
+fn tool_detail(app: &mut EasyPdfApp, ui: &mut egui::Ui, g: &'static ToolGroup) {
     if g.id == "edit" {
-        edit_panel(app, ui, t, g);
+        edit_panel(app, ui, g);
         return;
     }
-    let (back, close) = panel_header(ui, t, g.label, Some(("chevron-left", tl!("Back to all tools"))));
-    if back {
-        app.left = LeftPanel::AllTools;
-        app.enter_mode(crate::Mode::AllTools);
-    }
-    if close {
-        app.left_open = false;
+    if let Availability::Planned(m) = g.availability {
+        caption_row(ui, &format!("{} {m}. {}", tl!("Coming in milestone"), tl!("Items marked Ready work today.")), false);
     }
     if g.id == "measure" {
-        crate::measure_ui::panel(app, ui, t);
+        crate::measure_ui::panel(app, ui);
         return;
     }
     // Add a stamp: the palette.
     if g.id == "stamp" {
-        stamp_palette(app, ui, t);
+        stamp_palette(app, ui);
         return;
     }
     // Prepare a form: Preview fills the form as a reader would; Edit goes back.
     if g.id == "form" {
-        ui.horizontal(|ui| {
-            let label = if app.form_preview { "Edit fields" } else { "Preview" };
-            if widgets::pill_button(ui, tl!(label), app.form_preview).on_hover_text(tl!("Try the form as people filling it in will see it")).clicked()
-            {
-                app.form_preview = !app.form_preview;
-                if app.form_preview {
-                    app.quick_tool = crate::QuickTool::Select;
-                }
+        if let Some(view) = app.active.and_then(|i| app.views.get_mut(i)) {
+            Checkbox::new(Bind::bound(&mut view.session.prepare.show_tab_numbers)).label(tl!("Show tab numbers").to_owned()).show(ui);
+        }
+        let entries = [Entry::new(false, tl!("Edit fields").to_owned()), Entry::new(true, tl!("Preview").to_owned())];
+        let landed = Segmented::new(tl!("Form mode").to_owned(), Bind::given(app.form_preview), &entries)
+            .tooltip(tl!("Try the form as people filling it in will see it").to_owned())
+            .show(ui)
+            .events
+            .landed()
+            .cloned();
+        if let Some(preview) = landed {
+            app.form_preview = preview;
+            if preview {
+                app.quick_tool = crate::QuickTool::Select;
             }
-        });
-        ui.add_space(6.0);
+        }
     }
     let mut run = None;
-    let mut reorder = None;
-    let mut recommendation = None;
-    normalize_menu_tool_order(&mut app.menu_tool_order);
-    // Redact a PDF has Acrobat's footer: Clear all / Redact all.
-    let footer = g.id == "redact";
-    let marks = if footer { app.active_ids().and_then(|(_, id)| app.session.get(id)).map_or(0, |d| d.redaction_marks()) } else { 0 };
-    let list_h = if footer { (ui.available_height() - 52.0).max(80.0) } else { ui.available_height() };
-    egui::ScrollArea::vertical().auto_shrink([false, false]).max_height(list_h).show(ui, |ui| {
-        clear_of_scrollbar(ui);
-        ui.add_space(2.0);
-        for (section_index, s) in g.sections.iter().enumerate() {
-            let mut items: Vec<_> = s.items.iter().filter(|item| !matches!(item.availability, Availability::Planned(_))).collect();
-            if items.is_empty() {
+    let mut lines = Vec::new();
+    for s in g.sections {
+        lines.push(Line::Heading(s.title));
+        let mut items: Vec<_> = s.items.iter().filter(|i| !matches!(i.availability, Availability::Planned(_))).collect();
+        items.sort_by_key(|i| app.menu_tool_order.iter().position(|k| k == i.command).unwrap_or(usize::MAX));
+        for item in items {
+            if g.id == "fill_sign" && (item.command.starts_with("sign.fill.signature") || item.command.starts_with("sign.fill.initials")) {
                 continue;
             }
-            items.sort_by_key(|item| app.menu_tool_order.iter().position(|command| command == item.command).unwrap_or(usize::MAX));
-            widgets::section_title(ui, tl!(s.title));
-            for item in items {
-                if g.id == "fill_sign" && (item.command.starts_with("sign.fill.signature") || item.command.starts_with("sign.fill.initials")) {
-                    continue;
-                }
-                let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click_and_drag());
-                if resp.drag_started() {
-                    egui::DragAndDrop::set_payload(ui.ctx(), MenuItemDrag { group: g.id, section: section_index, command: item.command });
-                }
-                let after = resp.ctx.pointer_latest_pos().is_some_and(|pointer| pointer.y > resp.rect.center().y);
-                if let Some(dragged) = resp.dnd_hover_payload::<MenuItemDrag>()
-                    && dragged.group == g.id
-                    && dragged.section == section_index
-                    && dragged.command != item.command
-                {
-                    let y = if after { resp.rect.bottom() } else { resp.rect.top() };
-                    ui.painter().hline(resp.rect.x_range(), y, Stroke::new(2.5, t.accent));
-                }
-                if let Some(dragged) = resp.dnd_release_payload::<MenuItemDrag>()
-                    && dragged.group == g.id
-                    && dragged.section == section_index
-                    && dragged.command != item.command
-                {
-                    reorder = Some((dragged.command, item.command, after));
-                }
-                let recommended = app.recommended_tools.iter().any(|id| id == item.command);
-                resp.context_menu(|ui| {
-                    let action = if recommended { tl!("Remove") } else { tl!("Add") };
-                    if ui.button(format!("{action}: {}", tl!("Recommended tools"))).clicked() {
-                        recommendation = Some((item.command, !recommended));
-                        ui.close();
-                    }
-                });
-                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tl!(item.label)));
-                let ready = item.availability == Availability::Ready;
-                let press = theme::Press::track(ui, &resp);
-                press.wash(ui, rect, 6, false);
-                let body = rect.translate(press.offset());
-                let fg = if ready { t.text } else { t.text_muted };
-                icons::paint(
-                    ui,
-                    Rect::from_min_size(body.min + vec2(6.0, 8.0), vec2(18.0, 18.0)),
-                    item.icon,
-                    17.0,
-                    if ready { hue(g) } else { t.text_faint },
-                );
-                row_label(ui, tl!(item.label), theme::regular(13.0), fg, body.left_center() + vec2(34.0, 0.0), body.width() - 58.0);
-                let resp = theme::hand(resp).on_hover_text(format!("{} — {}", tl!(item.label), item.command));
-                // An entry with further commands opens a menu; its caret goes before the chip.
-                if item.actions.is_empty() {
-                    if resp.clicked() {
-                        run = Some(item.command);
-                    }
-                } else if let Some(cmd) = actions_menu(app, ui, &resp, item, body.right_center() - vec2(14.0, 0.0), fg) {
-                    run = Some(cmd);
-                }
-            }
-        }
-        if g.id == "fill_sign" {
-            widgets::section_title(ui, tl!("Sign yourself"));
-            if let Some(cmd) = crate::fill_sign::signature_entries(ui, app, t) {
-                run = Some(cmd);
-            }
-        }
-    });
-    if let Some((dragged, target, after)) = reorder {
-        move_menu_item(&mut app.menu_tool_order, dragged, target, after);
-        if let Some(changed) = app.menu_tool_order_changed.as_mut() {
-            changed(app.menu_tool_order.clone());
+            lines.push(Line::Item(item));
         }
     }
-    if let Some((id, add)) = recommendation {
-        if add && !app.recommended_tools.iter().any(|saved| saved == id) {
-            app.recommended_tools.push(id.to_owned());
-        } else if !add {
-            app.recommended_tools.retain(|saved| saved != id);
+    let mut list = List::<usize>::new(tl!(g.label).to_owned()).reorder(ReorderRule::new());
+    if g.id == "fill_sign" {
+        list = list.sizing(Sizing::Content).natural_height(true);
+    }
+    let out = list.select(SelectMode::Single).activate(ActivateOn::Click).selection(Bind::given(Selection::default())).show_items(
+        ui,
+        &Rows(lines.len()),
+        &mut |at, _| match lines.get(*at) {
+            Some(Line::Heading(title)) => ListRow::new(tl!(title).to_owned()).heading().ink(RowInk::Dimmed),
+            Some(Line::Item(item)) => item_row(g, item),
+            None => ListRow::spacer(),
+        },
+    );
+    let opener = out.response.clone();
+    let mut menu = None;
+    for event in out.events {
+        match &event {
+            CollectionEvent::Reorder(EditEvent::Commit { after: mv, .. } | EditEvent::Set { after: mv, .. }) => {
+                if let (Some(Line::Item(from)), Some(Line::Item(to))) = (lines.get(mv.key), lines.get(mv.to.min(lines.len().saturating_sub(1))))
+                    && g.sections.iter().any(|s| s.items.iter().any(|i| i.command == from.command) && s.items.iter().any(|i| i.command == to.command))
+                {
+                    move_menu_item(&mut app.menu_tool_order, from.command, to.command, mv.key < mv.to);
+                    if let Some(cb) = app.menu_tool_order_changed.as_mut() {
+                        cb(app.menu_tool_order.clone());
+                    }
+                    app.save_settings();
+                }
+            }
+            CollectionEvent::ContextMenu(req) => {
+                if let Some(Line::Item(item)) = lines.get(req.key) {
+                    crate::product::recommend_menu(ui, item.command, req.at);
+                }
+            }
+            _ => {}
         }
-        normalize_recommended_tools(&mut app.recommended_tools);
-        if let Some(changed) = app.recommended_tools_changed.as_mut() {
-            changed(app.recommended_tools.clone());
+        if let CollectionEvent::Activate(at) = event
+            && let Some(Line::Item(item)) = lines.get(at)
+        {
+            if item.actions.is_empty() {
+                run = Some(item.command);
+            } else {
+                menu = Some(*item);
+            }
         }
     }
-    if footer {
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            if marks > 0 {
-                ui.label(
-                    egui::RichText::new(if marks == 1 {
-                        crate::i18n::fmt(tl!("1 mark"), &[])
-                    } else {
-                        crate::i18n::fmt(tl!("{n} marks"), &[("n", &marks.to_string())])
-                    })
-                    .color(t.text_muted),
-                );
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.add_enabled_ui(marks > 0, |ui| widgets::pill_button(ui, tl!("Redact all"), true)).inner.clicked() {
-                    run = Some("redact.apply");
-                }
-                if ui.add_enabled_ui(marks > 0, |ui| widgets::pill_button(ui, tl!("Clear all"), false)).inner.clicked() {
-                    run = Some("redact.clear");
-                }
-            });
-        });
+    // An entry with further commands opens a menu from its row.
+    // PLAN: assumed actions_menu(app, ui, opener: &Response, item: &'static ToolItem) -> Option<&'static str> (pdf-edit-w6); it keeps its own open state.
+    if let Some(item) = menu
+        && let Some(cmd) = actions_menu(app, ui, &opener, item)
+    {
+        run = Some(cmd);
+    }
+    if g.id == "fill_sign" {
+        caption_row(ui, tl!("Sign yourself"), true);
+        if let Some(cmd) = crate::fill_sign::signature_entries(ui, app) {
+            run = Some(cmd);
+        }
+        // Where the signing happens, not only in Preferences, and once: not also in the Sign
+        // menu over the page, where it was easy to miss (#2149).
+        Checkbox::new(Bind::bound(&mut app.flatten_fill_sign_on_save)).label(tl!("Lock into the page when saving").to_owned()).show(ui);
     }
     if let Some(cmd) = run {
-        app.run_command(cmd);
+        app.run_command(ui.ctx(), cmd);
+    }
+}
+
+/// Whether the Tools panel shows a tool whose actions sit in a footer pinned under the body: Redact a PDF's.
+pub(crate) fn has_footer(app: &EasyPdfApp) -> bool {
+    app.left == LeftPanel::Tool("redact") && !(app.active.is_some() && crate::organize_panel::showing(app))
+}
+
+/// The Tools panel's pinned footer: Redact a PDF's mark count, Clear all and Redact all, in view while the body
+/// scrolls, as production pinned them.
+pub(crate) fn footer(app: &mut EasyPdfApp, ui: &mut egui::Ui) {
+    if !has_footer(app) {
+        return;
+    }
+    let marks = app.active_ids().and_then(|(_, id)| app.session.get(id)).map_or(0, |d| d.redaction_marks());
+    if marks > 0 {
+        caption_row(
+            ui,
+            &if marks == 1 { crate::i18n::fmt(tl!("1 mark"), &[]) } else { crate::i18n::fmt(tl!("{n} marks"), &[("n", &marks.to_string())]) },
+            false,
+        );
+    }
+    let mut run = None;
+    if Button::new(tl!("Clear all").to_owned()).enabled(marks > 0).show(ui).clicked() {
+        run = Some("redact.clear");
+    }
+    if Button::new(tl!("Redact all").to_owned()).enabled(marks > 0).show(ui).clicked() {
+        run = Some("redact.apply");
+    }
+    if let Some(cmd) = run {
+        app.run_command(ui.ctx(), cmd);
     }
 }

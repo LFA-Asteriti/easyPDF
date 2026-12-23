@@ -17,3 +17,5 @@ assets/easypdf-fonts/fonts/manifest.txt text eol=lf
 *.ico binary
 *.png binary
 *.brotli binary
+# Preserve the audited CC0 text verbatim, including the space in its heading.
+assets/icons/LICENSE-freehand-highlighter.txt -text whitespace=-blank-at-eol

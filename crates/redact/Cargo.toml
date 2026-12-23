@@ -13,6 +13,8 @@ aho-corasick = "1"
 easypdf-cos = { workspace = true }
 easypdf-content = { workspace = true }
 easypdf-fonts = { workspace = true }
+# The usable-quad rule `/QuadPoints` readers share.
+easypdf-geom = { workspace = true }
 easypdf-model = { workspace = true }
 easypdf-forms = { workspace = true }
 easypdf-edit = { workspace = true }
@@ -20,7 +22,12 @@ easypdf-annot = { workspace = true }
 easypdf-xfa = { workspace = true }
 # CCITT Group 4 and JBIG2 encoding for cleared one-bit images.
 easypdf-filters = { workspace = true }
+regex = { workspace = true }
 thiserror = { workspace = true }
+# NFKC for the metadata check; already in the build through easypdf-crypt (stringprep).
+unicode-normalization = "0.1"
+# Reads the PDF/A and PDF/UA identification by namespace.
+craft-xml = { workspace = true }
 sha2 = "0.11"
 
 [dev-dependencies]

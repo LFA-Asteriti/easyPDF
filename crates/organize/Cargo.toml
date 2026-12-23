@@ -11,6 +11,7 @@ workspace = true
 [dependencies]
 easypdf-content = { workspace = true }
 easypdf-cos = { workspace = true }
+easypdf-model = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
