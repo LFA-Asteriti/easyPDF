@@ -20,7 +20,7 @@ concurrency:
 jobs:
   lint:
     # Reviewed shared workflow pinned for this easyPDF release.
-    uses: storytold/craft-common-actions/.github/workflows/packaging-lint.yml@91e2c7617393ce0dfbe67ef5daf7254ade368203
+    uses: storytold/craft-common-actions/.github/workflows/packaging-lint.yml@c8902faed67eb8edb748cd663c1ed2afef0dcb86
 
   windows-install-policy:
     timeout-minutes: 10
