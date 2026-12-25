@@ -15,7 +15,7 @@ easypdf-fonts = { workspace = true }
 easypdf-geom = { workspace = true }
 craft-pdf = { workspace = true, features = ["raster"] }
 # Picks the face of an installed font collection (the version easypdf-fonts already uses).
-skrifa = "0.44"
+skrifa = "0.47"
 lopdf = { workspace = true }
 kurbo = { workspace = true }
 thiserror = { workspace = true }
