@@ -1,6 +1,5 @@
 <p align="center">
-  <a href="https://easypdf.asteritilfa.it/"><img src="assets/app-icon/easypdf-1024.png" alt="Icona easyPDF" width="96" height="96"></a><br>
-  <img src="web-portal/public/assets/easyPDF-logo-h.svg" alt="easyPDF" width="360">
+  <a href="https://easypdf.asteritilfa.it/"><img src="web-portal/public/assets/easyPDF-logo-h.svg" alt="easyPDF" width="360"></a>
 </p>
 
 # easyPDF
