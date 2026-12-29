@@ -131,3 +131,80 @@ impl EasyPdfApp {
         }
     }
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+pub(crate) enum Rollback {
+    #[default]
+    Idle,
+    Checking(std::sync::mpsc::Receiver<Result<Option<String>, String>>),
+    Confirm(String),
+    Missing,
+    Failed,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl EasyPdfApp {
+    pub(crate) fn rollback_ui(&mut self, ui: &mut egui::Ui) {
+        let Some(find) = self.previous_release else { return };
+        if let Rollback::Checking(rx) = &self.rollback {
+            use std::sync::mpsc::TryRecvError;
+            self.rollback = match rx.try_recv() {
+                Ok(Ok(Some(path))) => Rollback::Confirm(path),
+                Ok(Ok(None)) => Rollback::Missing,
+                Err(TryRecvError::Empty) => {
+                    ui.spinner();
+                    return;
+                }
+                _ => Rollback::Failed,
+            };
+        }
+        if let Rollback::Confirm(path) = &self.rollback {
+            let url = format!("{RELEASES_PAGE}/download/{path}");
+            let tag = path.split('/').next().unwrap_or_default().to_owned();
+            ui.vertical(|ui| {
+                ui.strong(format!("{} · {tag}", tl!("Previous version")));
+                ui.label(tl!("Save your work, close easyPDF and install the downloaded package manually."));
+                if cfg!(target_os = "windows") {
+                    ui.label(tl!("On Windows, uninstall the current version before running the older MSI."));
+                }
+                if self.first_dirty().is_some() {
+                    ui.label(tl!("Save changes before going back."));
+                } else if ui.button(tl!("Download previous version")).clicked() {
+                    self.open_url(&url);
+                    self.rollback = Rollback::Idle;
+                }
+                if ui.button(tl!("Cancel")).clicked() {
+                    self.rollback = Rollback::Idle;
+                }
+            });
+            return;
+        }
+        if ui.button(tl!("Go back to the previous version")).clicked() {
+            let (send, receive) = std::sync::mpsc::channel();
+            let ctx = ui.ctx().clone();
+            self.rollback = Rollback::Checking(receive);
+            if std::thread::Builder::new()
+                .name("previous-release".into())
+                .spawn(move || {
+                    let _ = send.send(find());
+                    ctx.request_repaint();
+                })
+                .is_err()
+            {
+                self.rollback = Rollback::Failed;
+            }
+        }
+        match self.rollback {
+            Rollback::Missing => {
+                ui.label(tl!("No earlier compatible package found."));
+            }
+            Rollback::Failed => {
+                if ui.link(tl!("Check failed. Open releases")).clicked() {
+                    self.open_url(RELEASES_PAGE);
+                }
+            }
+            _ => {}
+        }
+    }
+}

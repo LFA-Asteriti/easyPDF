@@ -51,6 +51,7 @@ mod desktop_monitors;
 mod launch_profile;
 mod nightly_session;
 mod portal;
+mod previous_release;
 mod process_identity;
 mod profile_root;
 mod reopen;
@@ -725,6 +726,7 @@ fn app_creator<'a>(
             set_taskbar_icon(window);
         }
         app.set_startup_update_check(!is_nightly());
+        app.previous_release = Some(previous_release::find);
         let (portal_command, restored_portal_url, local_chatgpt) = portal::command_fn(app.connected_events.clone(), cc.egui_ctx.clone());
         app.connected_command = Some(portal_command);
         app.connected.local_chatgpt_available = true;
@@ -733,8 +735,6 @@ fn app_creator<'a>(
             app.portal_url = url;
             app.connected_send(easypdf_ui_egui::connected::Command::Refresh);
         }
-        app.connected.tab = easypdf_ui_egui::connected::PreferencesTab::Account;
-        app.preferences_page = true;
         app.printer_source = Some(easypdf_ui_egui::system_printers());
         app.two_sided_source = Some(easypdf_ui_egui::system_two_sided());
         app.os_key_store_ids = cfg!(any(target_os = "macos", target_os = "windows"));

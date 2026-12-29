@@ -203,7 +203,7 @@ fn enabled(app: &EasyPdfApp, ctx: &egui::Context, command: &CommandRef) -> bool 
     let edit_objects = app.quick_tool == QuickTool::EditText && !organize;
     let doc = app.active_ids().and_then(|(_, id)| app.session.get(id));
     text || match command.id.as_str() {
-        QUIT => true,
+        QUIT | "file.home" => true,
         NO_RECENT => false,
         "file.open_recent" => index.is_none_or(|i| i < app.recent.len()),
         "file.clear_recent" => !app.recent.is_empty(),

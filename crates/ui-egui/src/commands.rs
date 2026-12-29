@@ -374,6 +374,11 @@ impl EasyPdfApp {
     }
 
     fn execute_unguarded(&mut self, ctx: &egui::Context, id: &str) -> bool {
+        // Home belongs to the shell, so it has no engine command specification.
+        if id == "file.home" {
+            self.go_home();
+            return true;
+        }
         // Paste is the framework's clipboard command, not a registered one: the pages take what
         // the clipboard holds (objects, a picture or comment text).
         if id == crate::menus::PASTE {

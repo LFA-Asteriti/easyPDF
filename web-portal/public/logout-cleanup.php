@@ -8,8 +8,8 @@ security_headers(true);
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="robots" content="noindex">
-    <title>Uscita da easyPDF</title>
+    <title>easyPDF</title>
     <script src="/logout-cleanup.js?v=20261116-1" defer></script>
 </head>
-<body><p>Uscita da easyPDF in corso...</p></body>
+<body><noscript><a href="/">Torna alla Home</a></noscript></body>
 </html>

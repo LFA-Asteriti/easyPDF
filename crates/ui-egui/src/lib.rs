@@ -461,6 +461,10 @@ pub struct EasyPdfApp {
     pub connected_command: Option<connected::CommandFn>,
     pub connected_events: connected::EventQueue,
     pub web_logout: Option<Box<dyn FnMut()>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub previous_release: Option<fn() -> Result<Option<String>, String>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) rollback: platform::updates::Rollback,
     #[cfg(target_arch = "wasm32")]
     storage_key: String,
     #[cfg(target_arch = "wasm32")]
