@@ -1974,8 +1974,11 @@ pub fn document_area_at(app: &mut EasyPdfApp, index: usize, rect: Rect, ui: &mut
     if view.session.text_queue.is_none() {
         let ctx = ui.ctx().clone();
         let wake = craft::host::Wake::new(move || ctx.request_repaint());
-        view.session.text_queue =
-            Some(JobQueue::new(app.host.jobs_shared().clone(), wake, QueueOptions { name: "text-layers", ..QueueOptions::default() }));
+        view.session.text_queue = Some(JobQueue::new(
+            app.host.jobs_shared().clone(),
+            wake,
+            QueueOptions { name: "text-layers", order: craft::host::queue::QueueOrder::OldestFirst, ..QueueOptions::default() },
+        ));
     }
     let (visible_pages, rest_pages) = text_demand(view, out.visible.clone(), chosen == QuickTool::Hand);
     view.want_text(&app.session, &visible_pages, &rest_pages);

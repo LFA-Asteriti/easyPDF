@@ -139,6 +139,21 @@ impl DocView {
         self.retain_text_layers(visible);
         let Some(doc) = session.get(self.id) else { return };
         let Some(queue) = self.session.text_queue.as_ref() else { return };
+        // Promote the viewport when the reader jumps during a search. After
+        // clearing it, only visible and selected pages still need extraction.
+        #[cfg(not(target_arch = "wasm32"))]
+        if queue.counts() != QueueCounts::default() {
+            let searching = self.find.as_ref().is_some_and(|f| !f.case_query.trim().is_empty());
+            queue.reprioritize(|p, _| {
+                if visible.contains(p) {
+                    Some(Priority::VISIBLE)
+                } else if searching || rest.contains(p) {
+                    Some(Priority::BACKGROUND)
+                } else {
+                    None
+                }
+            });
+        }
         let config = session.render_config(self.id).unwrap_or_default();
         let ranked = visible.iter().map(|p| (*p, Priority::VISIBLE)).chain(rest.iter().map(|p| (*p, Priority::BACKGROUND)));
         for (page, priority) in ranked {
@@ -155,7 +170,15 @@ impl DocView {
                 let out = renderer.render(RenderRequest { page, kind: RequestKind::Text, scale: 1.0, ..Default::default() });
                 TextOutcome { cut: out.warnings.contains(&easypdf_render::RenderWarning::ContentTruncated), text: out.text, error: out.error }
             });
+            // No backlog on the web: reconsider the visible page and current
+            // query before submitting the next layer on the following pass.
+            #[cfg(target_arch = "wasm32")]
+            break;
         }
+        // WebAssembly has no worker lanes. Complete one layer per frame; the
+        // queue wakes the next frame to consume the result and continue.
+        #[cfg(target_arch = "wasm32")]
+        queue.run_inline(1);
     }
 
     /// Drop text layers nothing can still need. Keep visible, selected and matched pages plus

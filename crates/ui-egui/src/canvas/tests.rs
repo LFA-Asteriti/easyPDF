@@ -630,6 +630,51 @@ fn fox_pages_pdf() -> Vec<u8> {
     bytes
 }
 
+#[test]
+fn document_find_from_grid_and_search_panel_across_tabs() {
+    let mut h = egui_kittest::Harness::builder().with_size(vec2(1280.0, 800.0)).with_accessibility_check(false).build_eframe(|cc| {
+        crate::EasyPdfApp::install_runtime(&cc.egui_ctx);
+        let mut app = EasyPdfApp::for_unit_tests();
+        for name in ["first.pdf", "second.pdf"] {
+            app.open_bytes(&cc.egui_ctx, name, None, fox_pages_pdf()).unwrap();
+        }
+        app
+    });
+    h.run_steps(3);
+    let ctx = egui::Context::default();
+    let index = h.state().active.unwrap();
+    h.state_mut().views[index].open_organize();
+    assert!(h.state_mut().execute(&ctx, "edit.find"));
+    assert!(!h.state().views[index].organize);
+    assert!(h.state_mut().execute(&ctx, "edit.advanced_search"));
+    h.state_mut().views[index].find.as_mut().unwrap().query = "fox".into();
+    for _ in 0..400 {
+        h.run_steps(2);
+        if h.state().views[index].find.as_ref().is_some_and(|f| f.matches.len() == 2) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let view = &mut h.state_mut().views[index];
+    assert_eq!(view.find.as_ref().unwrap().matches.len(), 2);
+    view.go_to_match(0);
+    view.find_step(true);
+    assert_eq!(view.current(), 1);
+    view.find_step(false);
+    assert_eq!(view.current(), 0);
+    let other = 1 - index;
+    h.state_mut().active = Some(other);
+    h.run_steps(4);
+    assert!(h.state().views[other].find.as_ref().is_some_and(|f| f.in_panel && f.query.is_empty()));
+    assert_eq!(h.state().views[index].find.as_ref().unwrap().query, "fox");
+    h.state_mut().views[other].open_organize();
+    h.run_steps(2);
+    assert!(h.state().views[other].organize);
+    h.state_mut().views[other].find.as_mut().unwrap().query = "fox".into();
+    h.run_steps(3);
+    assert!(!h.state().views[other].organize);
+}
+
 /// Replace all rewrites the matches of every page in one undo step, and a page whose text was
 /// read but holds no match (the third) neither takes part in the step nor stops it.
 #[test]

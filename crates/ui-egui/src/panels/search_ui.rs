@@ -59,7 +59,9 @@ pub(crate) fn show(app: &mut EasyPdfApp, ui: &mut egui::Ui) -> PanelResult {
     let pages = app.session.get(id).map_or(0, |d| d.info.pages.len());
     let Some(view) = app.views.get_mut(index) else { return result };
     let searched = view.session.texts.len() + view.session.text_failed.len();
-    let Some(find) = view.find.as_mut() else { return result };
+    // The dock can stay open across tabs, or be opened directly from View.
+    // In both cases the active PDF may not have had a search yet.
+    let find = view.find.get_or_insert_with(Default::default);
     find.in_panel = true;
     Text::new(tl!("What word or phrase would you like to search for?").to_string()).show(ui);
     let field = TextField::search(tl!("Search").to_string(), Bind::bound(&mut find.query)).placeholder(tl!("Search")).select_on_focus().show(ui);
@@ -76,7 +78,13 @@ pub(crate) fn show(app: &mut EasyPdfApp, ui: &mut egui::Ui) -> PanelResult {
         find.case_query.clear();
     }
     if find.query != find.case_query {
+        // The grid skips the document text pass. Leave it only for a real
+        // search, not just because an empty panel was restored.
+        if !find.query.trim().is_empty() {
+            view.organize = false;
+        }
         view.rerun_find();
+        ui.ctx().request_repaint();
     }
     let Some(find) = view.find.as_ref() else { return result };
     let matches = find.matches.matches();
