@@ -13,11 +13,11 @@ if ((Get-Process -Name easypdf -ErrorAction SilentlyContinue) -or
 # Use an HWND swap chain on the virtual display, including when WARP is the only adapter.
 $env:WGPU_DX12_PRESENTATION_SYSTEM = 'Hwnd'
 $Candidate = (Resolve-Path -LiteralPath $Candidate).Path
-if ([IO.Path]::GetFileName($Candidate) -ne 'easypdf-0.1.6-windows-x64.msi') { throw 'Wrong candidate' }
+if ([IO.Path]::GetFileName($Candidate) -ne 'easypdf-0.1.7-windows-x64.msi') { throw 'Wrong candidate' }
 $work = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP ("upgrade-" + [guid]::NewGuid().ToString('N')))
 $old = Join-Path $work.FullName 'previous.msi'
-Invoke-WebRequest -Uri 'https://github.com/LFA-Asteriti/easyPDF/releases/download/v0.1.5/easypdf-0.1.5-windows-x64.msi' -OutFile $old
-if ((Get-FileHash $old -Algorithm SHA256).Hash -ne 'EAFE88885EFD9753480A04B544ACD9985210904FD859C32698E3E484CFD17ED8') {
+Invoke-WebRequest -Uri 'https://github.com/LFA-Asteriti/easyPDF/releases/download/v0.1.6/easypdf-0.1.6-windows-x64.msi' -OutFile $old
+if ((Get-FileHash $old -Algorithm SHA256).Hash -ne 'D96A65DE426D14C8FD42223B7A9242F6EEF610C423F9112CF1EA08A9D972BC63') {
     throw 'Previous installer checksum mismatch.'
 }
 $folder = Join-Path $env:LOCALAPPDATA 'Programs\easyPDF upgrade test'
@@ -68,17 +68,24 @@ function Wait-EditorWindow([Diagnostics.Process]$App) {
     } while ([DateTime]::UtcNow -lt $deadline)
     throw 'No responsive editor window'
 }
+function New-EditorChannel {
+    $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+    $listener.Start()
+    try { $port = [string]$listener.LocalEndpoint.Port } finally { $listener.Stop() }
+    $env:EASYPDF_CONTROL_TOKEN = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)).ToLowerInvariant()
+    return $port
+}
 function Wait-EditorState([Diagnostics.Process]$App,[string]$Control,[bool]$Dirty) {
     $until = [DateTime]::UtcNow.AddSeconds(120)
-    $reported = 'no control file'
+    $reported = 'waiting for control port'
     Write-Output "Waiting for $case editor state, dirty=$Dirty"
     do {
         if ($App.HasExited) { throw "Editor exited with $($App.ExitCode)" }
-        if (Test-Path -LiteralPath $Control) {
+        if ($Control) {
             $reply = & $cli ui --control $Control state 2>&1
             $reported = "CLI exit $LASTEXITCODE"
             if ($LASTEXITCODE) {
-                # Never print the control file or raw diagnostic, which might contain credentials.
+                # Never print the raw diagnostic, which might contain credentials.
                 $detail = $reply -join ' '
                 if ($detail -match 'not being drawn|not drawn|covered') { $reported += ' (render timeout)' }
                 elseif ($detail -match 'refused|connect|10061') { $reported += ' (connection)' }
@@ -97,11 +104,11 @@ function Wait-EditorState([Diagnostics.Process]$App,[string]$Control,[bool]$Dirt
     throw "No matching PDF for $case, dirty=$Dirty ($reported, window=$($App.MainWindowHandle -ne [IntPtr]::Zero), responding=$($App.Responding))"
 }
 Invoke-UpgradeCheck $old baseline
-Assert-InstalledVersion '0.1.5'
+Assert-InstalledVersion '0.1.6'
 # Exercise an interactive editor window on the disposable desktop. A hidden
 # window may never expose the main HWND needed for a normal WM_CLOSE.
 foreach ($case in 'unsaved','clean') {
-    $channel = Join-Path $work.FullName "$case.json"
+    $channel = New-EditorChannel
     # Isolate recovery data between the intentionally interrupted and clean runs.
     $originalLocalData = $env:LOCALAPPDATA
     try {
@@ -119,13 +126,13 @@ foreach ($case in 'unsaved','clean') {
             Wait-EditorState $app $channel $true
             Invoke-UpgradeCheck $Candidate unsaved
             Wait-EditorState $app $channel $true
-            Assert-InstalledVersion '0.1.5'
+            Assert-InstalledVersion '0.1.6'
             Write-Output 'PASS Windows Installer blocked replacement with unsaved edits.'
         } else {
             Invoke-UpgradeCheck $Candidate clean
             if (!$app.WaitForExit(15000) -or $app.ExitCode -ne 0) { throw 'Editor did not exit cleanly' }
-            Assert-InstalledVersion '0.1.6'
-            Write-Output 'PASS Windows Installer gracefully closed 0.1.5, preserved its path and installed 0.1.6.'
+            Assert-InstalledVersion '0.1.7'
+            Write-Output 'PASS Windows Installer gracefully closed 0.1.6, preserved its path and installed 0.1.7.'
         }
     } finally {
         # Only the disposable test process opened above, after the assertion, on this ephemeral VM.
@@ -133,18 +140,15 @@ foreach ($case in 'unsaved','clean') {
     }
 }
 
-# The installed 0.1.6 uses a port and an ephemeral token instead of a control file.
-$listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
-$listener.Start()
-try { $port = [string]$listener.LocalEndpoint.Port } finally { $listener.Stop() }
-$env:EASYPDF_CONTROL_TOKEN = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)).ToLowerInvariant()
+# The installed 0.1.7 uses a port and an ephemeral token instead of a control file.
+$port = New-EditorChannel
 $updated = $null
 try {
     $updated = Start-Process -FilePath $exe -ArgumentList @('--new-window','--control',$port,('"{0}"' -f $fixture)) -WindowStyle Normal -PassThru
     $until = [DateTime]::UtcNow.AddSeconds(100)
     $found = $false
     do {
-        if ($updated.HasExited) { throw 'Installed 0.1.6 exited before opening the PDF' }
+        if ($updated.HasExited) { throw 'Installed 0.1.7 exited before opening the PDF' }
         $reply = & $cli ui --control $port state 2>$null
         if (!$LASTEXITCODE) {
             $json = $reply | ConvertFrom-Json
@@ -156,8 +160,16 @@ try {
     if (!$found) { throw 'Installed editor did not open the synthetic PDF' }
     Wait-EditorWindow $updated
     if (!$updated.CloseMainWindow() -or !$updated.WaitForExit(45000) -or $updated.ExitCode -ne 0) { throw 'Installed editor did not close normally' }
-    Write-Output 'PASS Installed GUI 0.1.6 opened one.pdf and closed without pending edits.'
+    Write-Output 'PASS Installed GUI 0.1.7 opened one.pdf and closed without pending edits.'
 } finally {
     Remove-Item Env:EASYPDF_CONTROL_TOKEN -ErrorAction SilentlyContinue
     if ($updated -and !$updated.HasExited -and $updated.Path -eq $exe) { $updated.Kill(); $updated.WaitForExit() }
 }
+# Test the manual rollback path on this disposable runner only.
+$remove = Start-Process msiexec.exe -ArgumentList ('/x "{0}" /qn /norestart' -f $Candidate) -WindowStyle Hidden -PassThru
+if (!$remove.WaitForExit(120000) -or $remove.ExitCode -ne 0 -or (Test-Path -LiteralPath $exe)) {
+    throw 'Could not remove the candidate for the rollback test.'
+}
+Invoke-UpgradeCheck $old baseline
+Assert-InstalledVersion '0.1.6'
+Write-Output 'PASS Windows rollback from 0.1.7 to 0.1.6.'

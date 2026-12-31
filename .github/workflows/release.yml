@@ -16,7 +16,7 @@ jobs:
     if: >-
       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
       (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository &&
-       github.head_ref == 'release/easypdf-0.1.6' && contains(github.event.pull_request.labels.*.name, 'full-ci') &&
+       github.head_ref == 'release/easypdf-0.1.7' && contains(github.event.pull_request.labels.*.name, 'full-ci') &&
        (github.event.action == 'synchronize' || github.event.label.name == 'full-ci'))
     runs-on: windows-latest
     timeout-minutes: 180
@@ -46,7 +46,7 @@ jobs:
       - name: Package Windows x64
         shell: pwsh
         run: ./packaging/windows/package.ps1 -Arch x64
-      - name: Test 0.1.5 upgrade and unsaved edits on disposable Windows
+      - name: Test 0.1.6 upgrade, unsaved edits and rollback on disposable Windows
         shell: pwsh
         timeout-minutes: 14
         env:
@@ -54,8 +54,8 @@ jobs:
         run: |
           $version = python -c "import tomllib; print(tomllib.load(open('Cargo.toml', 'rb'))['workspace']['package']['version'])"
           if ($LASTEXITCODE -or !$version) { throw 'Could not read the package version' }
-          if ($version -eq '0.1.6') {
-            ./packaging/windows/test-upgrade-016.ps1 -Candidate dist/release/easypdf-0.1.6-windows-x64.msi
+          if ($version -eq '0.1.7') {
+            ./packaging/windows/test-upgrade-017.ps1 -Candidate dist/release/easypdf-0.1.7-windows-x64.msi
           }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -67,7 +67,7 @@ jobs:
     if: >-
       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
       (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository &&
-       github.head_ref == 'release/easypdf-0.1.6' && contains(github.event.pull_request.labels.*.name, 'full-ci') &&
+       github.head_ref == 'release/easypdf-0.1.7' && contains(github.event.pull_request.labels.*.name, 'full-ci') &&
        (github.event.action == 'synchronize' || github.event.label.name == 'full-ci'))
     runs-on: ubuntu-22.04
     timeout-minutes: 180
@@ -102,7 +102,7 @@ jobs:
     if: >-
       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
       (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository &&
-       github.head_ref == 'release/easypdf-0.1.6' && contains(github.event.pull_request.labels.*.name, 'full-ci') &&
+       github.head_ref == 'release/easypdf-0.1.7' && contains(github.event.pull_request.labels.*.name, 'full-ci') &&
        (github.event.action == 'synchronize' || github.event.label.name == 'full-ci'))
     runs-on: macos-15-intel
     timeout-minutes: 180
@@ -138,7 +138,7 @@ jobs:
     if: >-
       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
       (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository &&
-       github.head_ref == 'release/easypdf-0.1.6' && contains(github.event.pull_request.labels.*.name, 'full-ci') &&
+       github.head_ref == 'release/easypdf-0.1.7' && contains(github.event.pull_request.labels.*.name, 'full-ci') &&
        (github.event.action == 'synchronize' || github.event.label.name == 'full-ci'))
     runs-on: ubuntu-22.04
     timeout-minutes: 180

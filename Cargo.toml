@@ -5,7 +5,7 @@ exclude = ["vendor"]
 default-members = ["crates/*", "apps/easypdf", "apps/easypdf-cli", "xtask"]
 
 [workspace.package]
-version = "0.1.6"
+version = "0.1.7"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 rust-version = "1.95"
@@ -65,42 +65,42 @@ craft-jsonrpc = { git = "https://github.com/storytold/craft-libs", version = "0.
 # Nightly profile isolation, launch protocol, and security fence.
 craft-nightly = { git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "8945bdb09b36245a1d442438ce8876377ef430d0" }
 # internal
-easypdf-geom = { path = "crates/geom", version = "0.1.6" }
-easypdf-filters = { path = "crates/filters", version = "0.1.6" }
-easypdf-cos = { path = "crates/cos", version = "0.1.6" }
-easypdf-crypt = { path = "crates/crypt", version = "0.1.6" }
-easypdf-organize = { path = "crates/organize", version = "0.1.6" }
-easypdf-measure = { path = "crates/measure", version = "0.1.6" }
-easypdf-annot = { path = "crates/annot", version = "0.1.6" }
-easypdf-audit = { path = "crates/audit", version = "0.1.6" }
-easypdf-fonts = { path = "crates/fonts", version = "0.1.6" }
-easypdf-model = { path = "crates/model", version = "0.1.6" }
-easypdf-content = { path = "crates/content", version = "0.1.6" }
-easypdf-redact = { path = "crates/redact", version = "0.1.6" }
-easypdf-print = { path = "crates/print", version = "0.1.6" }
-easypdf-xfdf = { path = "crates/xfdf", version = "0.1.6" }
-easypdf-sign = { path = "crates/sign", version = "0.1.6" }
-easypdf-optimize = { path = "crates/optimize", version = "0.1.6" }
-easypdf-a11y = { path = "crates/a11y", version = "0.1.6" }
-easypdf-oracle = { path = "crates/oracle", version = "0.1.6" }
-easypdf-testkit = { path = "crates/testkit", version = "0.1.6" }
-easypdf-ocr = { path = "crates/ocr", version = "0.1.6" }
-easypdf-js = { path = "crates/js", version = "0.1.6" }
-easypdf-compare = { path = "crates/compare", version = "0.1.6" }
-easypdf-preflight = { path = "crates/preflight", version = "0.1.6" }
-easypdf-export = { path = "crates/export", version = "0.1.6" }
-easypdf-edit = { path = "crates/edit", version = "0.1.6" }
-easypdf-create = { path = "crates/create", version = "0.1.6" }
-easypdf-forms = { path = "crates/forms", version = "0.1.6" }
-easypdf-xfa = { path = "crates/xfa", version = "0.1.6" }
-easypdf-render = { path = "crates/render", version = "0.1.6" }
-easypdf-engine = { path = "crates/engine", version = "0.1.6" }
-easypdf-platform = { path = "crates/platform", version = "0.1.6" }
-easypdf-ui-egui = { path = "crates/ui-egui", version = "0.1.6" }
-easypdf-automation = { path = "crates/automation", version = "0.1.6", default-features = false }
+easypdf-geom = { path = "crates/geom", version = "0.1.7" }
+easypdf-filters = { path = "crates/filters", version = "0.1.7" }
+easypdf-cos = { path = "crates/cos", version = "0.1.7" }
+easypdf-crypt = { path = "crates/crypt", version = "0.1.7" }
+easypdf-organize = { path = "crates/organize", version = "0.1.7" }
+easypdf-measure = { path = "crates/measure", version = "0.1.7" }
+easypdf-annot = { path = "crates/annot", version = "0.1.7" }
+easypdf-audit = { path = "crates/audit", version = "0.1.7" }
+easypdf-fonts = { path = "crates/fonts", version = "0.1.7" }
+easypdf-model = { path = "crates/model", version = "0.1.7" }
+easypdf-content = { path = "crates/content", version = "0.1.7" }
+easypdf-redact = { path = "crates/redact", version = "0.1.7" }
+easypdf-print = { path = "crates/print", version = "0.1.7" }
+easypdf-xfdf = { path = "crates/xfdf", version = "0.1.7" }
+easypdf-sign = { path = "crates/sign", version = "0.1.7" }
+easypdf-optimize = { path = "crates/optimize", version = "0.1.7" }
+easypdf-a11y = { path = "crates/a11y", version = "0.1.7" }
+easypdf-oracle = { path = "crates/oracle", version = "0.1.7" }
+easypdf-testkit = { path = "crates/testkit", version = "0.1.7" }
+easypdf-ocr = { path = "crates/ocr", version = "0.1.7" }
+easypdf-js = { path = "crates/js", version = "0.1.7" }
+easypdf-compare = { path = "crates/compare", version = "0.1.7" }
+easypdf-preflight = { path = "crates/preflight", version = "0.1.7" }
+easypdf-export = { path = "crates/export", version = "0.1.7" }
+easypdf-edit = { path = "crates/edit", version = "0.1.7" }
+easypdf-create = { path = "crates/create", version = "0.1.7" }
+easypdf-forms = { path = "crates/forms", version = "0.1.7" }
+easypdf-xfa = { path = "crates/xfa", version = "0.1.7" }
+easypdf-render = { path = "crates/render", version = "0.1.7" }
+easypdf-engine = { path = "crates/engine", version = "0.1.7" }
+easypdf-platform = { path = "crates/platform", version = "0.1.7" }
+easypdf-ui-egui = { path = "crates/ui-egui", version = "0.1.7" }
+easypdf-automation = { path = "crates/automation", version = "0.1.7", default-features = false }
 easypdf-prc = { package = "craft-prc", git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "9888a585552d872ec94734daf064f96a0a25c41e" }
 craft-prc = { git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "9888a585552d872ec94734daf064f96a0a25c41e" }
-easypdf-prc-render = { path = "crates/prc-render", version = "0.1.6" }
+easypdf-prc-render = { path = "crates/prc-render", version = "0.1.7" }
 
 # pdf
 hayro = "0.7.1"
