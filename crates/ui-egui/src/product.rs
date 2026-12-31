@@ -201,29 +201,31 @@ fn general(app: &mut EasyPdfApp, ui: &mut egui::Ui) {
     ui.strong(tl!("General & Interface"));
     ui.horizontal_wrapped(|ui| {
         ui.label(tl!("Interface language"));
-        let selected = Lang::from_code(&app.language).map_or(tl!("Auto"), Lang::name);
-        egui::ComboBox::from_id_salt("interface-language").selected_text(selected).show_ui(ui, |ui| {
-            let before = app.language.clone();
-            ui.selectable_value(&mut app.language, i18n::AUTO.to_owned(), tl!("Auto"));
-            let ctx = ui.ctx().clone();
-            let name = |l: Lang| l.picker_name(|text| crate::dialogs::preferences::picker_text_is_drawable(&ctx, text));
-            for lang in Lang::for_picker_by(name) {
-                ui.selectable_value(&mut app.language, lang.code().to_owned(), name(lang));
-            }
-            if app.language != before {
-                i18n::set_current(Lang::from_pref(&app.language));
-            }
-        });
+        let ctx = ui.ctx().clone();
+        let name = |l: Lang| l.picker_name(|text| crate::dialogs::preferences::picker_text_is_drawable(&ctx, text));
+        let mut languages = vec![Entry::new(i18n::AUTO.to_owned(), tl!("Auto"))];
+        languages.extend(Lang::for_picker_by(name).into_iter().map(|lang| Entry::new(lang.code().to_owned(), name(lang))));
+        let before = app.language.clone();
+        Select::new(tl!("Interface language"), Bind::bound(&mut app.language), &languages).show(ui);
+        if app.language != before {
+            i18n::set_current(Lang::from_pref(&app.language));
+        }
     });
     ui.horizontal_wrapped(|ui| {
         ui.label(tl!("Interface size"));
-        let selected = app.ui_scale.map_or_else(|| tl!("Auto").to_owned(), |f| format!("{}%", crate::ui_scale::percent(f)));
-        egui::ComboBox::from_id_salt("interface-scale").selected_text(selected).show_ui(ui, |ui| {
-            ui.selectable_value(&mut app.ui_scale, None, tl!("Auto"));
-            for percent in crate::ui_scale::PRESETS {
-                ui.selectable_value(&mut app.ui_scale, Some(f32::from(percent) / 100.0), format!("{percent}%"));
+        let mut scales = vec![Entry::new(None, tl!("Auto"))];
+        let mut selected = None;
+        for percent in crate::ui_scale::PRESETS {
+            if app.ui_scale.is_some_and(|f| crate::ui_scale::percent(f) == u32::from(percent)) {
+                selected = Some(percent);
             }
-        });
+            scales.push(Entry::new(Some(percent), format!("{percent}%")));
+        }
+        let before = selected;
+        Select::new(tl!("Interface size"), Bind::bound(&mut selected), &scales).show(ui);
+        if selected != before {
+            app.ui_scale = selected.map(|percent| f32::from(percent) / 100.0);
+        }
     });
     ui.horizontal_wrapped(|ui| {
         ui.label(tl!("Tools panel side"));
@@ -254,7 +256,7 @@ fn general(app: &mut EasyPdfApp, ui: &mut egui::Ui) {
     ui.strong(format!("easyPDF {}", env!("CARGO_PKG_VERSION")));
     #[cfg(not(target_arch = "wasm32"))]
     {
-        ui.checkbox(&mut app.update_check_at_start, tl!("Check for updates when easyPDF starts"));
+        Checkbox::new(Bind::bound(&mut app.update_check_at_start)).label(tl!("Check for updates when easyPDF starts")).show(ui);
         ui.horizontal_wrapped(|ui| {
             if widgets::pill_button(ui, tl!("Check for updates"), true).clicked() {
                 app.check_for_updates();

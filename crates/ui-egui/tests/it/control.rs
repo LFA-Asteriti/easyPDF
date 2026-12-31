@@ -2169,7 +2169,7 @@ fn open_general_settings(h: &mut Harness<'static, EasyPdfApp>) {
     h.run_steps(3);
     assert!(h.state().preferences_page);
     let lang = easypdf_ui_egui::i18n::Lang::from_code(&h.state().language).unwrap();
-    let label = easypdf_ui_egui::i18n::tr(lang, "General settings");
+    let label = easypdf_ui_egui::i18n::tr(lang, "All settings");
     h.get_by_label(label).click();
     h.run_steps(3);
 }
