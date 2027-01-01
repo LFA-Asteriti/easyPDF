@@ -374,6 +374,11 @@ impl EasyPdfApp {
     }
 
     fn execute_unguarded(&mut self, ctx: &egui::Context, id: &str) -> bool {
+        // Home belongs to the shell, so it has no engine command specification.
+        if id == "file.home" {
+            self.go_home();
+            return true;
+        }
         // Paste is the framework's clipboard command, not a registered one: the pages take what
         // the clipboard holds (objects, a picture or comment text).
         if id == crate::menus::PASTE {
@@ -728,6 +733,9 @@ impl EasyPdfApp {
             "edit.redo" => self.redo(ctx),
             "edit.find" => {
                 if let Some(i) = active {
+                    self.preferences_page = false;
+                    self.connected_page = None;
+                    self.views[i].organize = false;
                     self.views[i].open_find();
                 }
             }
@@ -817,6 +825,9 @@ impl EasyPdfApp {
             }
             "edit.advanced_search" => {
                 if let Some(i) = self.active {
+                    self.preferences_page = false;
+                    self.connected_page = None;
+                    self.views[i].organize = false;
                     let f = self.views[i].find.get_or_insert_with(Default::default);
                     f.in_panel = true;
                     f.bar.open();

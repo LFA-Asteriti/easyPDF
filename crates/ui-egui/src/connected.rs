@@ -1536,14 +1536,18 @@ pub(crate) fn preferences_body(ui: &mut egui::Ui, app: &mut EasyPdfApp, t: &crat
                     ui.label(tl!("The Web editor uses the account already signed in to this site."));
                 } else {
                     ui.label(tl!("Connect the desktop app to your easyPDF Web installation."));
-                    ui.add(egui::TextEdit::singleline(&mut app.portal_url).hint_text("https://pdf.example.it"));
-                    ui.add(egui::TextEdit::singleline(&mut app.portal_email).hint_text(tl!("Email")));
+                    let width = ui.available_width().min(420.0);
+                    ui.label(tl!("Web address"));
+                    ui.add(egui::TextEdit::singleline(&mut app.portal_url).desired_width(width).hint_text("https://pdf.example.it"));
+                    ui.label(tl!("Email"));
+                    ui.add(egui::TextEdit::singleline(&mut app.portal_email).desired_width(width).hint_text(tl!("Email")));
+                    ui.label(tl!("Password"));
                     crate::product::widgets::password_line(
                         ui,
                         &mut app.connected.password,
                         egui::Id::unique("portal-password-disconnected"),
                         tl!("Password"),
-                        f32::INFINITY,
+                        width,
                     );
                     let ready = app.portal_url.starts_with("http://") || app.portal_url.starts_with("https://");
                     if ui
@@ -1956,6 +1960,41 @@ mod tests {
         assert_eq!(state.ai_provider, "gemini");
         assert_eq!(state.ai_model, "gemini-test");
         assert_eq!(state.ai_secret, "transient", "server snapshots never contain or overwrite the in-memory secret box");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn preferences_shell_light_and_dark() {
+        use craft::theme::ModeChoice;
+        use egui_kittest::{Harness, kittest::Queryable};
+        let mut h = Harness::builder().with_size(egui::vec2(1280.0, 800.0)).with_accessibility_check(false).build_eframe(|cc| {
+            EasyPdfApp::install_runtime(&cc.egui_ctx);
+            let mut app = EasyPdfApp::for_unit_tests();
+            app.set_option(&cc.egui_ctx, "language", "it").unwrap();
+            app
+        });
+        h.run_steps(4);
+        assert!(!h.state().preferences_page);
+        h.state_mut().preferences_page = true;
+        h.state_mut().connected.tab = PreferencesTab::Account;
+        h.state_mut().set_theme_preference(ModeChoice::Light);
+        h.run_steps(5);
+        assert!(h.query_by_label("Indirizzo web").is_some());
+        if let Some(dir) = std::env::var_os("EASYPDF_UI_PROOF") {
+            h.render().unwrap().save(std::path::Path::new(&dir).join("account-light.png")).unwrap();
+        }
+        h.state_mut().connected.tab = PreferencesTab::General;
+        h.state_mut().connected.snapshot = Some(Snapshot::default());
+        h.state_mut().web_logout = Some(Box::new(|| {}));
+        h.state_mut().set_theme_preference(ModeChoice::Dark);
+        h.run_steps(5);
+        assert!(h.query_by_label("Tutte le impostazioni").is_some());
+        if let Some(dir) = std::env::var_os("EASYPDF_UI_PROOF") {
+            h.render().unwrap().save(std::path::Path::new(&dir).join("general-dark.png")).unwrap();
+        }
+        h.state_mut().go_home();
+        h.run_steps(3);
+        assert!(h.query_by_label("Tutte le impostazioni").is_none());
     }
 
     #[cfg(not(target_arch = "wasm32"))]

@@ -219,7 +219,7 @@ fn show_strip_row<'a>(
         };
         let builder = egui::UiBuilder::new().max_rect(room).layout(layout);
         let shown_open = ui.scope_builder(builder, |ui| {
-            Button::command("file.open").variant(craft::theme::Variant::GHOST).icon(IconId::new("plus")).show(ui).response.rect
+            Button::command("file.open").label(tl!("Open…")).variant(craft::theme::Variant::GHOST).icon(IconId::new("plus")).show(ui).response.rect
         });
         let drawn = shown_open.response.rect.width();
         let open = shown_open.inner;
@@ -308,6 +308,8 @@ fn paint_group_overlays(app: &EasyPdfApp, ui: &egui::Ui, tab_rects: &[(StripTab,
 }
 
 fn select_strip_tab(app: &mut EasyPdfApp, tab: StripTab) {
+    app.preferences_page = false;
+    app.connected_page = None;
     match tab {
         StripTab::Group(gid) => app.toggle_group_collapsed(gid),
         StripTab::View(k) => {

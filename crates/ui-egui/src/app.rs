@@ -394,6 +394,10 @@ impl EasyPdfApp {
             connected_command: None,
             connected_events: Default::default(),
             web_logout: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            previous_release: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            rollback: Default::default(),
             #[cfg(target_arch = "wasm32")]
             storage_key: "easypdf".into(),
             #[cfg(target_arch = "wasm32")]

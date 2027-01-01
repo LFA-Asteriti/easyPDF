@@ -392,7 +392,7 @@ fn rgb(c: [u8; 3]) -> Rgba {
 }
 
 /// Whether the interface can draw a language picker's native name in both the body and semibold faces.
-fn picker_text_is_drawable(ctx: &egui::Context, text: &str) -> bool {
+pub(crate) fn picker_text_is_drawable(ctx: &egui::Context, text: &str) -> bool {
     #[cfg(target_arch = "wasm32")]
     {
         let _ = (ctx, text);

@@ -20,6 +20,30 @@ pub(crate) fn show(app: &mut EasyPdfApp, ui: &mut Ui) {
     ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| controls(app, ui));
 }
 
+// Scale only the painted digits around the field centre. The native fields retain
+// their hit area, layout, input and original caret geometry while editing.
+fn rail_number<T: craft::ui::contract::Outcome>(ui: &mut Ui, rect: egui::Rect, draw: impl FnOnce(&mut Ui) -> T) -> T {
+    let layer = ui.layer_id();
+    let start = ui.ctx().graphics_mut(|g| g.entry(layer).next_idx());
+    let result = draw(ui);
+    if focus::is_focused(ui.ctx(), result.response().id) {
+        return result;
+    }
+    let factor = 0.92;
+    let transform = egui::emath::TSTransform::new(rect.center().to_vec2() * (1.0 - factor), factor);
+    ui.ctx().graphics_mut(|graphics| {
+        let list = graphics.entry(layer);
+        for i in start.0..list.next_idx().0 {
+            list.mutate_shape(egui::layers::ShapeIdx(i), |entry| {
+                if matches!(entry.shape, egui::Shape::Text(_)) && rect.contains(entry.shape.visual_bounding_rect().center()) {
+                    entry.shape.transform(transform);
+                }
+            });
+        }
+    });
+    result
+}
+
 fn controls(app: &mut EasyPdfApp, ui: &mut Ui) {
     let Some((index, id)) = app.active_ids() else { return };
     let Some(doc) = app.session.get(id) else { return };
@@ -40,13 +64,15 @@ fn controls(app: &mut EasyPdfApp, ui: &mut Ui) {
     let reselect = std::mem::take(&mut view.page_input_reselect);
     let input_id = view.page_input_id();
     let (field_rect, _) = ui.allocate_exact_size(field_size, egui::Sense::hover());
-    let edit = TextField::new("Current page", Bind::bound(&mut view.page_input))
-        .id(input_id)
-        .centred()
-        .select_on_focus()
-        .select_all(reselect)
-        .submits()
-        .show_at(ui, field_rect);
+    let edit = rail_number(ui, field_rect, |ui| {
+        TextField::new("Current page", Bind::bound(&mut view.page_input))
+            .id(input_id)
+            .centred()
+            .select_on_focus()
+            .select_all(reselect)
+            .submits()
+            .show_at(ui, field_rect)
+    });
     if !edit.events.is_empty() {
         view.page_input_draft = true;
     }
@@ -79,7 +105,8 @@ fn controls(app: &mut EasyPdfApp, ui: &mut Ui) {
     // The percent suffix and three digits need the rail's full width, not an icon button's width.
     let zoom_size = egui::vec2(ui.available_width(), field_size.y);
     let (zoom_rect, _) = ui.allocate_exact_size(zoom_size, egui::Sense::hover());
-    let field = ZoomField::new("Zoom", view.canvas_view(), page_size).scale(ZoomScale::Points).show_at(ui, zoom_rect);
+    let field =
+        rail_number(ui, zoom_rect, |ui| ZoomField::new("Zoom", view.canvas_view(), page_size).scale(ZoomScale::Points).show_at(ui, zoom_rect));
     if let Some(edited) = field.view.committed() {
         view.apply_canvas_view(edited);
     }

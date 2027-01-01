@@ -48,6 +48,7 @@ pub(crate) const EXTRA: &[(&str, &str, Option<Shortcut>)] = &[
     (PASTE, "Paste", Some(Shortcut::cmd("V"))),
     (DELETE, "Delete", Some(Shortcut { command: false, alt: false, shift: false, mac_ctrl: false, key: "Delete" })),
     (SELECT_ALL, "Select all", Some(crate::commands::SELECT_ALL)),
+    ("file.home", "Home", None),
     (NO_RECENT, "No recent files", None),
     (FIT_HEIGHT, "Fit to height", None),
 ];
@@ -97,6 +98,8 @@ const SEP: &str = "---";
 
 const FILE: &[&str] = &[
     "create.blank",
+    "file.home",
+    SEP,
     "file.open",
     "file.open_recent",
     "file.pin_folder",
@@ -445,6 +448,9 @@ impl EasyPdfApp {
             },
         };
         let mut item = Item::new(id, label.map_or(english, str::to_owned));
+        if id == "file.home" {
+            item = item.tooltip(tl!("Go to Home"));
+        }
         if let Some(c) = shortcut.and_then(chord) {
             item = item.shortcut(c);
         }
@@ -611,6 +617,18 @@ mod tests {
 
     fn item<'b>(bar: &'b MenuBar, command: &CommandRef) -> &'b Item {
         bar.find(command).unwrap_or_else(|| panic!("{} is in the menus", command.key()))
+    }
+
+    #[test]
+    fn file_home_keeps_document_tabs() {
+        let (mut app, ctx) = app(&["a.pdf"]);
+        let bar = linux(&app, &ctx);
+        assert_eq!(item(&bar, &CommandRef::new("file.home")).label, "Home");
+        app.preferences_page = true;
+        assert!(app.execute(&ctx, "file.home"));
+        assert!(!app.preferences_page);
+        assert!(app.active.is_none());
+        assert_eq!(app.views.len(), 1);
     }
 
     #[test]

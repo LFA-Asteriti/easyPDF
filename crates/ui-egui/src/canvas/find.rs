@@ -96,6 +96,7 @@ impl DocView {
             return;
         }
         f.matches.pick(i);
+        self.organize = false;
         self.show_current_match();
     }
 
@@ -206,6 +207,8 @@ pub(super) fn find_bar(view: &mut DocView, pages: usize, area: Rect, editing: bo
     }
     if out.search {
         view.rerun_find();
+        // Page demand was computed before the floating bar read this edit.
+        ui.ctx().request_repaint();
     }
     if out.stepped {
         // The bar already stepped the matches.

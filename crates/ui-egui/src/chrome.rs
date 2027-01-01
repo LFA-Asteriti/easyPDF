@@ -88,6 +88,16 @@ fn window_body(app: &mut EasyPdfApp, ui: &mut egui::Ui) {
     }
 }
 
+impl EasyPdfApp {
+    /// Switch pages without closing any document or discarding a draft.
+    pub(crate) fn go_home(&mut self) {
+        self.preferences_page = false;
+        self.connected_page = None;
+        self.active = None;
+        self.combine_tab.focused = false;
+    }
+}
+
 /// The title bar: Home, the document tabs and Open, then the community, shortcuts, theme and
 /// Preferences buttons. The window's caption buttons are the bar's own.
 fn title_bar(app: &mut EasyPdfApp, ui: &mut egui::Ui) {
@@ -116,12 +126,9 @@ fn title_bar(app: &mut EasyPdfApp, ui: &mut egui::Ui) {
             IconButton::command(IconId::new("settings"), "app.preferences").show(ui);
         })
         .show(ui, |ui, _| {
-            let home = app.active.is_none() && !app.combine_showing();
+            let home = !app.preferences_page && app.connected_page.is_none() && app.active.is_none() && !app.combine_showing();
             if IconButton::new(IconId::new(HOME_ICON)).label(tl!("Home")).selected(home).show(ui).clicked() {
-                app.preferences_page = false;
-                app.connected_page = None;
-                app.active = None;
-                app.combine_tab.focused = false;
+                app.go_home();
             }
             doc_tabs::strip(app, ui, Place::Main);
         })

@@ -32,10 +32,31 @@ pub(crate) mod theme {
         pub card: Color32,
         pub border: Color32,
     }
+    pub(super) fn visuals(ctx: &egui::Context) -> egui::Visuals {
+        let dark = craft::ui::runtime::env::Env::of_root(ctx).view().mode() == craft::theme::Mode::Dark;
+        let mut v = if dark { egui::Visuals::dark() } else { egui::Visuals::light() };
+        let rgb = Color32::from_rgb;
+        v.panel_fill = if dark { rgb(38, 38, 43) } else { Color32::WHITE };
+        v.text_edit_bg_color = Some(if dark { rgb(27, 27, 31) } else { rgb(246, 248, 251) });
+        v.override_text_color = Some(if dark { rgb(236, 237, 242) } else { rgb(34, 37, 44) });
+        v.weak_text_color = Some(if dark { rgb(184, 190, 201) } else { rgb(86, 96, 110) });
+        v.hyperlink_color = if dark { rgb(128, 204, 248) } else { rgb(15, 86, 184) };
+        v.selection.bg_fill = if dark { rgb(39, 77, 115) } else { rgb(212, 232, 255) };
+        v.selection.stroke.color = v.text_color();
+        v
+    }
+
+    pub(super) fn style(ui: &mut egui::Ui) {
+        *ui.visuals_mut() = visuals(ui.ctx());
+        let spacing = ui.spacing_mut();
+        spacing.item_spacing = egui::vec2(10.0, 10.0);
+        spacing.interact_size.y = 30.0;
+        spacing.button_padding = egui::vec2(12.0, 6.0);
+    }
+
     impl Tokens {
         pub fn get(ctx: &egui::Context) -> Self {
-            let style = ctx.global_style();
-            let v = &style.visuals;
+            let v = &visuals(ctx);
             Self {
                 accent: v.hyperlink_color,
                 text: v.text_color(),
@@ -56,7 +77,11 @@ pub(crate) mod widgets {
         ui.add(if primary { button.fill(ui.visuals().selection.bg_fill) } else { button })
     }
     pub fn show_modal<T>(ctx: &egui::Context, name: &str, build: impl FnOnce(&mut Ui) -> T) -> egui::ModalResponse<T> {
-        egui::Modal::new(Id::unique(name)).show(ctx, build)
+        let frame = egui::Frame::window(&ctx.global_style()).fill(super::theme::visuals(ctx).panel_fill).inner_margin(18);
+        egui::Modal::new(Id::unique(name)).frame(frame).show(ctx, |ui| {
+            super::theme::style(ui);
+            build(ui)
+        })
     }
     pub fn password_line(ui: &mut Ui, text: &mut String, id: Id, placeholder: &str, width: f32) {
         let mut visible = ui.data(|d| d.get_temp::<bool>(id).unwrap_or_default());
@@ -93,18 +118,22 @@ impl Action {
     }
 }
 pub(crate) fn actions(ui: &mut egui::Ui, logged_in: bool, share: bool, logout: bool) -> Option<Action> {
+    // Use the same height, baselines and hit areas as the shell title bar.
+    let button = |ui: &mut egui::Ui, label: &'static str| {
+        craft::ui::buttons::Button::new(label).variant(craft::theme::Variant::GHOST).show(ui).response.clicked()
+    };
     if logged_in {
-        if ui.small_button(tl!("Notifications")).clicked() {
+        if button(ui, tl!("Notifications")) {
             return Some(Action::Page(ConnectedPage::Notifications));
         }
-        if ui.small_button(tl!("Shared documents")).clicked() {
+        if button(ui, tl!("Shared documents")) {
             return Some(Action::Page(ConnectedPage::SharedDocuments));
         }
-        if share && ui.small_button(tl!("Share")).clicked() {
+        if share && button(ui, tl!("Share")) {
             return Some(Action::Share);
         }
     }
-    if logout && ui.small_button(tl!("Log out")).clicked() {
+    if logout && button(ui, tl!("Log out")) {
         return Some(Action::Logout);
     }
     None
@@ -114,48 +143,127 @@ pub(crate) fn page(app: &mut EasyPdfApp, ui: &mut egui::Ui) -> bool {
         return false;
     }
     let t = Tokens::get(ui.ctx());
-    egui::ScrollArea::vertical().id_salt("easypdf-portal").show(ui, |ui| {
-        if let Some(page) = app.connected_page {
-            if connected::connected_page_body(ui, app, page, &t) {
-                app.connected_page = None;
-            }
-            return;
-        }
-        ui.heading(tl!("Preferences"));
-        ui.horizontal_wrapped(|ui| {
-            for (tab, label) in [
-                (PreferencesTab::General, tl!("General")),
-                (PreferencesTab::Account, tl!("Account and organization")),
-                (PreferencesTab::Covers, tl!("Cover kits")),
-                (PreferencesTab::Ai, tl!("AI providers")),
-            ] {
-                if ui.selectable_value(&mut app.connected.tab, tab, label).clicked()
-                    && tab == PreferencesTab::Covers
-                    && app.connected.snapshot.is_some()
-                {
-                    app.connected_send(connected::Command::Refresh);
-                }
-            }
+    let id = (app.connected_page.map(|page| page as u8), app.connected.tab as u8);
+    egui::ScrollArea::vertical().id_salt(("easypdf-portal", id)).show(ui, |ui| {
+        theme::style(ui);
+        let margin = if ui.available_width() < 620.0 { 12 } else { 28 };
+        egui::Frame::new().inner_margin(margin).show(ui, |ui| {
+            ui.set_max_width(ui.available_width().min(1120.0));
+            egui::Frame::new()
+                .fill(t.card)
+                .stroke(egui::Stroke::new(1.0, t.border))
+                .corner_radius(10)
+                .inner_margin(if margin == 12 { 12 } else { 22 })
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    portal_body(app, ui, &t);
+                });
         });
-        ui.separator();
-        if app.connected.tab == PreferencesTab::General {
-            ui.label(format!("easyPDF {}", env!("CARGO_PKG_VERSION")));
-            #[cfg(not(target_arch = "wasm32"))]
-            if ui.button(tl!("Check for updates…")).clicked() {
-                app.check_for_updates();
-            }
-
-            if ui.button(tl!("General settings")).clicked() {
-                app.open_preferences();
-            }
-            if ui.button(tl!("Close")).clicked() {
-                app.preferences_page = false;
-            }
-        } else if connected::preferences_body(ui, app, &t) {
-            app.preferences_page = false;
-        }
     });
     true
+}
+
+fn portal_body(app: &mut EasyPdfApp, ui: &mut egui::Ui, t: &Tokens) {
+    if let Some(page) = app.connected_page {
+        if connected::connected_page_body(ui, app, page, t) {
+            app.connected_page = None;
+        }
+        return;
+    }
+    ui.label(egui::RichText::new(tl!("Preferences")).size(21.0).strong());
+    ui.horizontal_wrapped(|ui| {
+        for (tab, label) in [
+            (PreferencesTab::General, tl!("General")),
+            (PreferencesTab::Account, tl!("Account and organization")),
+            (PreferencesTab::Covers, tl!("Cover kits")),
+            (PreferencesTab::Ai, tl!("AI providers")),
+        ] {
+            if ui.selectable_value(&mut app.connected.tab, tab, label).clicked() && tab == PreferencesTab::Covers && app.connected.snapshot.is_some()
+            {
+                app.connected_send(connected::Command::Refresh);
+            }
+        }
+    });
+    ui.separator();
+    if app.connected.tab == PreferencesTab::General {
+        general(app, ui);
+        if widgets::pill_button(ui, tl!("Close"), false).clicked() {
+            app.preferences_page = false;
+        }
+    } else if connected::preferences_body(ui, app, t) {
+        app.preferences_page = false;
+    }
+}
+
+fn general(app: &mut EasyPdfApp, ui: &mut egui::Ui) {
+    use crate::i18n::{self, Lang};
+    use craft::theme::ModeChoice;
+    ui.strong(tl!("General & Interface"));
+    ui.horizontal_wrapped(|ui| {
+        ui.label(tl!("Interface language"));
+        let ctx = ui.ctx().clone();
+        let name = |l: Lang| l.picker_name(|text| crate::dialogs::preferences::picker_text_is_drawable(&ctx, text));
+        let mut languages = vec![Entry::new(i18n::AUTO.to_owned(), tl!("Auto"))];
+        languages.extend(Lang::for_picker_by(name).into_iter().map(|lang| Entry::new(lang.code().to_owned(), name(lang))));
+        let before = app.language.clone();
+        Select::new(tl!("Interface language"), Bind::bound(&mut app.language), &languages).show(ui);
+        if app.language != before {
+            i18n::set_current(Lang::from_pref(&app.language));
+        }
+    });
+    ui.horizontal_wrapped(|ui| {
+        ui.label(tl!("Interface size"));
+        let mut scales = vec![Entry::new(None, tl!("Auto"))];
+        let mut selected = None;
+        for percent in crate::ui_scale::PRESETS {
+            if app.ui_scale.is_some_and(|f| crate::ui_scale::percent(f) == u32::from(percent)) {
+                selected = Some(percent);
+            }
+            scales.push(Entry::new(Some(percent), format!("{percent}%")));
+        }
+        let before = selected;
+        Select::new(tl!("Interface size"), Bind::bound(&mut selected), &scales).show(ui);
+        if selected != before {
+            app.ui_scale = selected.map(|percent| f32::from(percent) / 100.0);
+        }
+    });
+    ui.horizontal_wrapped(|ui| {
+        ui.label(tl!("Tools panel side"));
+        let mut right = crate::side_panels::tools_on_right(app);
+        let old = right;
+        ui.selectable_value(&mut right, false, tl!("Left"));
+        ui.selectable_value(&mut right, true, tl!("Right"));
+        if old != right
+            && let Err(error) = crate::side_panels::set_tools_on_right(app, right)
+        {
+            app.notify(error);
+        }
+    });
+    ui.horizontal_wrapped(|ui| {
+        ui.label(tl!("Display theme"));
+        for (mode, label) in
+            [(ModeChoice::System, tl!("Use system setting")), (ModeChoice::Light, tl!("Light gray")), (ModeChoice::Dark, tl!("Dark gray"))]
+        {
+            if ui.selectable_label(app.theme_preference == mode, label).clicked() {
+                app.set_theme_preference(mode);
+            }
+        }
+    });
+    if widgets::pill_button(ui, tl!("All settings"), false).clicked() {
+        app.open_preferences();
+    }
+    ui.separator();
+    ui.strong(format!("easyPDF {}", env!("CARGO_PKG_VERSION")));
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        Checkbox::new(Bind::bound(&mut app.update_check_at_start)).label(tl!("Check for updates when easyPDF starts")).show(ui);
+        ui.horizontal_wrapped(|ui| {
+            if widgets::pill_button(ui, tl!("Check for updates"), true).clicked() {
+                app.check_for_updates();
+            }
+            app.rollback_ui(ui);
+        });
+    }
 }
 pub(crate) fn show(app: &mut EasyPdfApp, ctx: &egui::Context) {
     let id = egui::Id::unique("easyPDF-recommend");

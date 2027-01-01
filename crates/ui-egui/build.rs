@@ -62,6 +62,29 @@ const EASY_PDF_COVER_TRANSLATIONS: &[(&str, &str)] = &[
 
 // easyPDF-specific text absent from the pinned upstream catalogs.
 const IT_EASYPDF_TRANSLATIONS: &[(&str, &str)] = &[
+    ("Go to Home", "Vai alla Home"),
+    ("Open…", "Apri…"),
+    ("Show password", "Mostra password"),
+    ("All settings", "Tutte le impostazioni"),
+    ("Web address", "Indirizzo web"),
+    (
+        "The password is never saved. The access session is protected by the operating-system credential store.",
+        "La password non viene salvata. Il sistema operativo protegge la sessione di accesso.",
+    ),
+    ("Go back to the previous version", "Torna alla versione precedente"),
+    ("Previous version", "Versione precedente"),
+    ("Download previous version", "Scarica la versione precedente"),
+    (
+        "Save your work, close easyPDF and install the downloaded package manually.",
+        "Salva il lavoro, chiudi easyPDF e installa manualmente il pacchetto scaricato.",
+    ),
+    (
+        "On Windows, uninstall the current version before running the older MSI.",
+        "Su Windows disinstalla la versione attuale prima di eseguire il precedente pacchetto MSI.",
+    ),
+    ("Save changes before going back.", "Salva le modifiche prima di tornare alla versione precedente."),
+    ("No earlier compatible package found.", "Nessuna versione precedente compatibile disponibile."),
+    ("Check failed. Open releases", "Verifica non riuscita. Apri le versioni disponibili"),
     (
         "Insert every front-cover page before the document and every back-cover page after it.",
         "Inserisci le pagine della cover frontale prima del documento e quelle della cover posteriore dopo.",

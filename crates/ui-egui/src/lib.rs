@@ -242,6 +242,9 @@ pub struct CoverDraft {
 
 type SharedDocumentInbox = std::sync::Arc<std::sync::Mutex<Vec<(String, Vec<u8>)>>>;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub type PreviousReleaseLookup = fn() -> Result<Option<String>, String>;
+
 pub struct EasyPdfApp {
     /// The app's services: jobs, files, settings sections, commands. Every queue is built from it.
     pub(crate) host: std::sync::Arc<craft::host::Host>,
@@ -461,6 +464,10 @@ pub struct EasyPdfApp {
     pub connected_command: Option<connected::CommandFn>,
     pub connected_events: connected::EventQueue,
     pub web_logout: Option<Box<dyn FnMut()>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub previous_release: Option<PreviousReleaseLookup>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) rollback: platform::updates::Rollback,
     #[cfg(target_arch = "wasm32")]
     storage_key: String,
     #[cfg(target_arch = "wasm32")]
