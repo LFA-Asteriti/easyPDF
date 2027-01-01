@@ -7059,15 +7059,24 @@ fn a_rewritten_form_xobject_drops_the_source_text_of_added_content() {
 
 #[test]
 fn a_redacted_form_xobject_drops_the_source_text_of_added_content() {
-    let form = stream(
-        "/Type /XObject /Subtype /Form /BBox [0 0 300 300] /Resources << /Font << /F1 5 0 R >> >> /PCMark /Added /PCAdded << /Kind /Text /Text (AB1234CD) >>",
-        b"BT /F1 10 Tf 10 100 Td (AB1234CD) Tj ET",
-    );
-    let mut doc = one_page(b"/X Do", "/XObject << /X 7 0 R >>", vec![form]);
-    mark(&mut doc, 0, &[[20.0, 95.0, 40.0, 110.0]], "");
-    apply(&mut doc, None).unwrap();
-    let bytes = write_full(&doc, &SaveOptions { object_streams: false, ..SaveOptions::default() }).unwrap();
-    assert!(!bytes.windows(4).any(|w| w == b"1234"), "redacted text left in the saved file");
+    // A numeric marker can also occur in a PDF file ID, date or xref offset.
+    // Check both markers in saved objects and decoded streams, and a distinct
+    // non-hex marker across the entire file. The font has fixed glyph widths.
+    for marker in ["1234", "QXZK"] {
+        let form = stream(
+            &format!(
+                "/Type /XObject /Subtype /Form /BBox [0 0 300 300] /Resources << /Font << /F1 5 0 R >> >> /PCMark /Added /PCAdded << /Kind /Text /Text (AB{marker}CD) >>"
+            ),
+            format!("BT /F1 10 Tf 10 100 Td (AB{marker}CD) Tj ET").as_bytes(),
+        );
+        let mut doc = one_page(b"/X Do", "/XObject << /X 7 0 R >>", vec![form]);
+        mark(&mut doc, 0, &[[20.0, 95.0, 40.0, 110.0]], "");
+        apply(&mut doc, None).unwrap();
+        assert_no_secret(&doc, marker.as_bytes());
+        let bytes = write_full(&doc, &SaveOptions { object_streams: false, ..SaveOptions::default() }).unwrap();
+        let needle = if marker == "1234" { "AB1234CD" } else { marker };
+        assert!(!bytes.windows(needle.len()).any(|w| w == needle.as_bytes()), "redacted text left in the saved file");
+    }
 }
 
 #[test]
